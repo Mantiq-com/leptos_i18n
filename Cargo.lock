@@ -551,17 +551,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cookie"
-version = "0.18.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1a373e3602691c3cdea496d2f0ee5935151e6168fe87739483c463db1b2f2f87"
-dependencies = [
- "percent-encoding",
- "time",
- "version_check",
-]
-
-[[package]]
 name = "core_maths"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1912,175 +1901,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "leptos-use-broadcast-channel"
-version = "0.20.0"
-source = "git+https://github.com/Synphonyte/leptos-use?branch=leptos-0.9#a5a24316f88fc6f7ffe20d5f6efacd873e88299b"
-dependencies = [
- "codee",
- "js-sys",
- "leptos",
- "leptos-use-event-listener",
- "leptos-use-option-local-signal",
- "leptos-use-supported",
- "send_wrapper",
- "sendwrap-fn",
- "thiserror",
- "wasm-bindgen",
- "wasm-js-macros",
- "web-sys",
-]
-
-[[package]]
-name = "leptos-use-cookie"
-version = "0.20.0"
-source = "git+https://github.com/Synphonyte/leptos-use?branch=leptos-0.9#a5a24316f88fc6f7ffe20d5f6efacd873e88299b"
-dependencies = [
- "codee",
- "cookie",
- "default-struct-builder",
- "http 0.2.12",
- "http 1.5.0",
- "leptos",
- "leptos-use-broadcast-channel",
- "leptos-use-header",
- "leptos-use-now",
- "leptos-use-watch-with-options",
- "leptos_actix",
- "leptos_axum",
- "wasm-bindgen",
- "web-sys",
-]
-
-[[package]]
-name = "leptos-use-document"
-version = "0.20.0"
-source = "git+https://github.com/Synphonyte/leptos-use?branch=leptos-0.9#a5a24316f88fc6f7ffe20d5f6efacd873e88299b"
-dependencies = [
- "cfg-if",
- "js-sys",
- "leptos",
- "wasm-bindgen",
- "web-sys",
-]
-
-[[package]]
-name = "leptos-use-element"
-version = "0.20.0"
-source = "git+https://github.com/Synphonyte/leptos-use?branch=leptos-0.9#a5a24316f88fc6f7ffe20d5f6efacd873e88299b"
-dependencies = [
- "cfg-if",
- "default-struct-builder",
- "js-sys",
- "leptos",
- "leptos-use-supported",
- "send_wrapper",
- "sendwrap-fn",
- "wasm-bindgen",
- "wasm-js-macros",
- "web-sys",
-]
-
-[[package]]
-name = "leptos-use-event-listener"
-version = "0.20.0"
-source = "git+https://github.com/Synphonyte/leptos-use?branch=leptos-0.9#a5a24316f88fc6f7ffe20d5f6efacd873e88299b"
-dependencies = [
- "cfg-if",
- "default-struct-builder",
- "leptos",
- "leptos-use-element",
- "leptos-use-watch-with-options",
- "send_wrapper",
- "sendwrap-fn",
- "wasm-bindgen",
- "web-sys",
-]
-
-[[package]]
-name = "leptos-use-filters"
-version = "0.20.0"
-source = "git+https://github.com/Synphonyte/leptos-use?branch=leptos-0.9#a5a24316f88fc6f7ffe20d5f6efacd873e88299b"
-dependencies = [
- "cfg-if",
- "default-struct-builder",
- "leptos",
- "leptos-use-now",
- "send_wrapper",
- "sendwrap-fn",
-]
-
-[[package]]
-name = "leptos-use-header"
-version = "0.20.0"
-source = "git+https://github.com/Synphonyte/leptos-use?branch=leptos-0.9#a5a24316f88fc6f7ffe20d5f6efacd873e88299b"
-dependencies = [
- "http 0.2.12",
- "http 1.5.0",
- "leptos",
- "leptos_actix",
-]
-
-[[package]]
-name = "leptos-use-locales"
-version = "0.20.0"
-source = "git+https://github.com/Synphonyte/leptos-use?branch=leptos-0.9#a5a24316f88fc6f7ffe20d5f6efacd873e88299b"
-dependencies = [
- "default-struct-builder",
- "http 0.2.12",
- "http 1.5.0",
- "leptos",
- "leptos-use-event-listener",
- "leptos-use-header",
- "leptos-use-window",
-]
-
-[[package]]
-name = "leptos-use-now"
-version = "0.20.0"
-source = "git+https://github.com/Synphonyte/leptos-use?branch=leptos-0.9#a5a24316f88fc6f7ffe20d5f6efacd873e88299b"
-dependencies = [
- "cfg-if",
- "js-sys",
-]
-
-[[package]]
-name = "leptos-use-option-local-signal"
-version = "0.20.0"
-source = "git+https://github.com/Synphonyte/leptos-use?branch=leptos-0.9#a5a24316f88fc6f7ffe20d5f6efacd873e88299b"
-dependencies = [
- "leptos",
-]
-
-[[package]]
-name = "leptos-use-supported"
-version = "0.20.0"
-source = "git+https://github.com/Synphonyte/leptos-use?branch=leptos-0.9#a5a24316f88fc6f7ffe20d5f6efacd873e88299b"
-dependencies = [
- "leptos",
-]
-
-[[package]]
-name = "leptos-use-watch-with-options"
-version = "0.20.0"
-source = "git+https://github.com/Synphonyte/leptos-use?branch=leptos-0.9#a5a24316f88fc6f7ffe20d5f6efacd873e88299b"
-dependencies = [
- "leptos",
- "leptos-use-filters",
-]
-
-[[package]]
-name = "leptos-use-window"
-version = "0.20.0"
-source = "git+https://github.com/Synphonyte/leptos-use?branch=leptos-0.9#a5a24316f88fc6f7ffe20d5f6efacd873e88299b"
-dependencies = [
- "cfg-if",
- "leptos",
- "leptos-use-document",
- "wasm-bindgen",
- "web-sys",
-]
-
-[[package]]
 name = "leptos_actix"
 version = "0.9.0-rc1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2177,11 +1997,12 @@ dependencies = [
 name = "leptos_i18n"
 version = "0.6.4"
 dependencies = [
+ "actix-web",
  "async-once-cell",
- "codee",
  "default-struct-builder",
  "fixed_decimal",
  "futures",
+ "http 1.5.0",
  "icu_calendar",
  "icu_datetime",
  "icu_decimal",
@@ -2192,8 +2013,8 @@ dependencies = [
  "icu_provider",
  "js-sys",
  "leptos",
- "leptos-use-cookie",
- "leptos-use-locales",
+ "leptos_actix",
+ "leptos_axum",
  "leptos_i18n_macro",
  "leptos_meta",
  "serde",
@@ -2202,6 +2023,7 @@ dependencies = [
  "tinystr",
  "typed-builder",
  "wasm-bindgen",
+ "web-sys",
  "writeable",
 ]
 
@@ -3114,14 +2936,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sendwrap-fn"
-version = "0.20.0"
-source = "git+https://github.com/Synphonyte/leptos-use?branch=leptos-0.9#a5a24316f88fc6f7ffe20d5f6efacd873e88299b"
-dependencies = [
- "send_wrapper",
-]
-
-[[package]]
 name = "serde"
 version = "1.0.229"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3996,16 +3810,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "81941cd78d0c92026c33e5e01312845a4cb1e9af3407f9134b100dd03144103e"
 dependencies = [
  "unicode-ident",
-]
-
-[[package]]
-name = "wasm-js-macros"
-version = "0.20.0"
-source = "git+https://github.com/Synphonyte/leptos-use?branch=leptos-0.9#a5a24316f88fc6f7ffe20d5f6efacd873e88299b"
-dependencies = [
- "js-sys",
- "wasm-bindgen",
- "wasm-bindgen-futures",
 ]
 
 [[package]]
