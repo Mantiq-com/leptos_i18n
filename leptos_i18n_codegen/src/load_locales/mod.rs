@@ -230,6 +230,24 @@ pub fn load_locales(
 
     let macros_reexport = quote!(pub use #crate_path::{#(#macros_reexport,)*};);
 
+    let providers_mod = cfg.options.context_providers.then(|| {
+        quote! {
+            mod providers {
+                use super::{l_i18n_crate, #enum_ident};
+                use l_i18n_crate::reexports::leptos;
+                #[allow(unused_imports)]
+                use leptos::prelude::{IntoView, Signal};
+                use std::borrow::Cow;
+                #[allow(unused_imports)]
+                use l_i18n_crate::context::{CookieOptions, UseLocalesOptions};
+
+                #providers
+            }
+
+            pub use providers::{I18nContextProvider, I18nSubContextProvider};
+        }
+    });
+
     // The internal crates are pinned to the same version, so the version of this crate is the one
     // of `leptos_i18n_build` (or `leptos_i18n_macro`) generating this code.
     let codegen_version = env!("CARGO_PKG_VERSION");
@@ -273,19 +291,7 @@ pub fn load_locales(
                 l_i18n_crate::context::provide_i18n_context_with_options_inner(Default::default())
             }
 
-            mod providers {
-                use super::{l_i18n_crate, #enum_ident};
-                use l_i18n_crate::reexports::leptos;
-                #[allow(unused_imports)]
-                use leptos::prelude::{IntoView, Signal};
-                use std::borrow::Cow;
-                #[allow(unused_imports)]
-                use l_i18n_crate::context::{CookieOptions, UseLocalesOptions};
-
-                #providers
-            }
-
-            pub use providers::{I18nContextProvider, I18nSubContextProvider};
+            #providers_mod
             pub use l_i18n_crate::Locale as I18nLocaleTrait;
 
             #macros_reexport

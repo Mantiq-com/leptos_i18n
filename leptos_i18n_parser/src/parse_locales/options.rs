@@ -37,6 +37,7 @@ pub struct ParseOptions {
     pub suppress_key_warnings: bool,
     pub interpolate_display: bool,
     pub show_keys_only: bool,
+    pub context_providers: bool,
     pub formatters: Formatters,
 }
 
@@ -76,6 +77,7 @@ impl ParseOptions {
             suppress_key_warnings: false,
             interpolate_display: false,
             show_keys_only: false,
+            context_providers: true,
             formatters: Formatters::new(),
         }
     }
@@ -104,6 +106,16 @@ impl ParseOptions {
     pub fn show_keys_only(self, show_keys_only: bool) -> Self {
         Self {
             show_keys_only,
+            ..self
+        }
+    }
+
+    /// Whether the module defines the `I18nContextProvider` and `I18nSubContextProvider`
+    /// components (default to true). A crate that only reads a context that another module
+    /// provides can turn them off, so they are not compiled once more for that crate.
+    pub fn context_providers(self, context_providers: bool) -> Self {
+        Self {
+            context_providers,
             ..self
         }
     }

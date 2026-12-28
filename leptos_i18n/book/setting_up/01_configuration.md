@@ -109,6 +109,7 @@ There are other options:
 - `suppress_key_warnings`: remove warnings emitted by missing keys or surplus keys
 - `interpolate_display`: generates extra code for each interpolation to allow rendering them as a string instead of a `View`
 - `show_keys_only`: This feature makes every translation display only its corresponding key; this is useful for tracking untranslated strings in your application.
+- `context_providers`: set it to `false` to leave the `I18nContextProvider` and `I18nSubContextProvider` components out of the generated module, for a crate that only reads a context another module provides (default to `true`).
 
 example:
 
