@@ -22,7 +22,7 @@ impl Default for UseLocalesOptions {
             ssr_lang_header_getter: Arc::new(|| {
                 #[cfg(feature = "ssr")]
                 {
-                    crate::server::request_header("accept-language")
+                    crate::server::request_header("accept-language", ", ")
                 }
                 #[cfg(not(feature = "ssr"))]
                 {

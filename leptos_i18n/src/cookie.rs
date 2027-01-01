@@ -83,7 +83,7 @@ impl Default for CookieOptions {
             ssr_cookies_header_getter: Arc::new(|| {
                 #[cfg(feature = "ssr")]
                 {
-                    crate::server::request_header("cookie")
+                    crate::server::request_header("cookie", "; ")
                 }
                 #[cfg(not(feature = "ssr"))]
                 {
