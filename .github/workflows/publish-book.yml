@@ -9,19 +9,20 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     permissions:
-      contents: write # To push a branch
-      pull-requests: write # To create a PR from that branch
+      contents: write # To push gh-pages
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Install mdbook
         run: |
+          set -euo pipefail
           mkdir mdbook
-          curl -sSL https://github.com/rust-lang/mdBook/releases/download/v0.4.27/mdbook-v0.4.27-x86_64-unknown-linux-gnu.tar.gz | tar -xz --directory=./mdbook
-          echo `pwd`/mdbook >> $GITHUB_PATH
+          curl -fsSL --max-time 60 https://github.com/rust-lang/mdBook/releases/download/v0.4.27/mdbook-v0.4.27-x86_64-unknown-linux-gnu.tar.gz | tar -xz --directory=./mdbook
+          echo "$(pwd)/mdbook" >> "$GITHUB_PATH"
       - name: Deploy GitHub Pages
         run: |
+          set -euo pipefail
           cd docs/book
           mdbook build
           git worktree add gh-pages

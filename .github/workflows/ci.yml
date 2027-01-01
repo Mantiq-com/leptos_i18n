@@ -9,6 +9,9 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+permissions:
+  contents: read
+
 jobs:
   ########################################
   # LIB TEST
@@ -52,6 +55,44 @@ jobs:
       - name: Test all features
         working-directory: leptos_i18n_codegen
         run: cargo all-features test
+
+  ########################################
+  # WORKSPACE CRATES TEST
+  ########################################
+  workspace_crates_test:
+    name: Test parser, macro, build, and router crates
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v7
+
+      - name: Setup
+        uses: ./.github/actions/setup-ci
+
+      - name: Test leptos_i18n_parser
+        run: |
+          cargo test -p leptos_i18n_parser --no-default-features
+          cargo test -p leptos_i18n_parser --all-features
+
+      - name: Test leptos_i18n_macro
+        run: cargo test -p leptos_i18n_macro
+
+      - name: Test leptos_i18n_build
+        run: |
+          cargo test -p leptos_i18n_build --no-default-features
+          cargo test -p leptos_i18n_build --all-features
+
+      - name: Test leptos_i18n_router
+        run: |
+          cargo test -p leptos_i18n_router
+          cargo test -p leptos_i18n_router --features ssr
+          RUSTFLAGS="--cfg erase_components" cargo test -p leptos_i18n_router
+
+      - name: Test leptos_i18n with erase_components
+        run: RUSTFLAGS="--cfg erase_components" cargo test -p leptos_i18n --features axum,all_formats --lib
+
+      - name: Run workspace clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
   ########################################
   # SSR EXAMPLES
