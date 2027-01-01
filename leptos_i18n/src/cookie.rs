@@ -176,8 +176,45 @@ fn cookie_value(header: &str, name: &str) -> Option<String> {
         .map(|(_key, value)| value.to_owned())
 }
 
+fn is_valid_cookie_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.bytes().all(|b| {
+            b.is_ascii_graphic()
+                && !matches!(
+                    b,
+                    b'(' | b')'
+                        | b'<'
+                        | b'>'
+                        | b'@'
+                        | b','
+                        | b';'
+                        | b':'
+                        | b'\\'
+                        | b'"'
+                        | b'/'
+                        | b'['
+                        | b']'
+                        | b'?'
+                        | b'='
+                        | b'{'
+                        | b'}'
+                )
+        })
+}
+
+fn is_valid_cookie_attr_value(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|b| (0x20..0x7f).contains(&b) && b != b';')
+}
+
 fn write_cookie(name: &str, value: Option<&str>, options: &CookieOptions) {
-    let header = set_cookie_header(name, value, options);
+    let Some(header) = set_cookie_header(name, value, options) else {
+        leptos::logging::warn!(
+            "leptos_i18n refused to write locale cookie with invalid name or attribute characters"
+        );
+        return;
+    };
     #[cfg(feature = "ssr")]
     (options.ssr_set_cookie)(&header);
     #[cfg(not(feature = "ssr"))]
@@ -188,7 +225,26 @@ fn write_cookie(name: &str, value: Option<&str>, options: &CookieOptions) {
 
 /// The `Set-Cookie` value that stores `value` in the cookie `name`, or
 /// expires the cookie when `value` is `None`.
-fn set_cookie_header(name: &str, value: Option<&str>, options: &CookieOptions) -> String {
+fn set_cookie_header(name: &str, value: Option<&str>, options: &CookieOptions) -> Option<String> {
+    if !is_valid_cookie_name(name) {
+        return None;
+    }
+    if let Some(domain) = &options.domain
+        && !is_valid_cookie_attr_value(domain)
+    {
+        return None;
+    }
+    if let Some(path) = &options.path
+        && !is_valid_cookie_attr_value(path)
+    {
+        return None;
+    }
+    if let Some(val) = value
+        && !is_valid_cookie_attr_value(val)
+    {
+        return None;
+    }
+
     let mut header = format!("{name}={}", value.unwrap_or_default());
     match (value, options.max_age) {
         (None, _) => header.push_str("; Max-Age=0"),
@@ -210,7 +266,7 @@ fn set_cookie_header(name: &str, value: Option<&str>, options: &CookieOptions) -
     if options.http_only {
         header.push_str("; HttpOnly");
     }
-    header
+    Some(header)
 }
 
 #[cfg(not(feature = "ssr"))]
@@ -233,8 +289,10 @@ mod tests {
             .secure(true)
             .http_only(true);
         assert_eq!(
-            set_cookie_header("locale", Some("fr"), &options),
-            "locale=fr; Max-Age=3600; Domain=example.com; Path=/; SameSite=Lax; Secure; HttpOnly"
+            set_cookie_header("locale", Some("fr"), &options).as_deref(),
+            Some(
+                "locale=fr; Max-Age=3600; Domain=example.com; Path=/; SameSite=Lax; Secure; HttpOnly"
+            )
         );
     }
 
@@ -242,8 +300,8 @@ mod tests {
     fn set_cookie_header_expires_a_removed_cookie() {
         let options = CookieOptions::default().max_age(3600).path("/");
         assert_eq!(
-            set_cookie_header("locale", None, &options),
-            "locale=; Max-Age=0; Path=/"
+            set_cookie_header("locale", None, &options).as_deref(),
+            Some("locale=; Max-Age=0; Path=/")
         );
     }
 
@@ -254,6 +312,45 @@ mod tests {
         assert_eq!(cookie_value(header, "token").as_deref(), Some("a=b"));
         assert_eq!(cookie_value(header, "missing"), None);
         assert_eq!(cookie_value("", "locale"), None);
+    }
+
+    #[test]
+    fn set_cookie_header_rejects_an_attribute_in_the_locale_value() {
+        let header = set_cookie_header("locale", Some("fr; Max-Age=0"), &CookieOptions::default());
+        assert!(header.is_none());
+    }
+
+    #[test]
+    fn set_cookie_header_rejects_attribute_injection_and_control_chars() {
+        let valid = CookieOptions::default().domain("example.com").path("/app");
+        assert_eq!(
+            set_cookie_header("locale", Some("fr"), &valid).as_deref(),
+            Some("locale=fr; Domain=example.com; Path=/app")
+        );
+        assert_eq!(
+            set_cookie_header("locale; Path=/", Some("fr"), &CookieOptions::default()),
+            None
+        );
+        assert_eq!(
+            set_cookie_header("", Some("fr"), &CookieOptions::default()),
+            None
+        );
+        assert_eq!(
+            set_cookie_header(
+                "locale",
+                Some("fr"),
+                &CookieOptions::default().path("/app; Domain=other.example")
+            ),
+            None
+        );
+        assert_eq!(
+            set_cookie_header(
+                "locale",
+                Some("fr"),
+                &CookieOptions::default().domain("example.com\r\nSet-Cookie: evil=1")
+            ),
+            None
+        );
     }
 
     #[cfg(feature = "ssr")]
@@ -271,11 +368,13 @@ mod tests {
         use leptos::prelude::*;
         use std::sync::{Arc, Mutex};
 
+        type SentCookies = Arc<Mutex<Vec<String>>>;
+
         /// Creates the cookie for a request carrying `request_cookie`, and returns
         /// its writer with the `Set-Cookie` values sent so far.
         fn render_cookie(
             request_cookie: Option<&'static str>,
-        ) -> (Owner, WriteSignal<Option<Locale>>, Arc<Mutex<Vec<String>>>) {
+        ) -> (Owner, WriteSignal<Option<Locale>>, SentCookies) {
             let owner = Owner::new();
             owner.set();
             let sent = Arc::new(Mutex::new(Vec::new()));
