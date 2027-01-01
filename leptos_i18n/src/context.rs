@@ -236,17 +236,49 @@ fn init_context_inner<L: Locale>(
 // *********************************************
 
 /// Options to init of provide a `I18nContext`
-#[derive(default_struct_builder::DefaultBuilder)]
 pub struct I18nContextOptions<'a> {
     /// Should set a cookie to keep track of the locale when page reload (default to true) (do nothing without the "cookie" feature)
     pub enable_cookie: bool,
     /// Give a custom name to the cookie (default to the crate default value) (do nothing without the "cookie" feature or if `enable_cookie` is false)
-    #[builder(into)]
     pub cookie_name: Cow<'a, str>,
     /// Options for the cookie (default to `Default::default`)
     pub cookie_options: CookieOptions,
     /// Options for reading the visitor's preferred locales.
     pub ssr_lang_header_getter: UseLocalesOptions,
+}
+
+impl<'a> I18nContextOptions<'a> {
+    /// Should set a cookie to keep track of the locale when page reload (default to true) (do nothing without the "cookie" feature)
+    pub fn enable_cookie(self, value: bool) -> Self {
+        Self {
+            enable_cookie: value,
+            ..self
+        }
+    }
+
+    /// Give a custom name to the cookie (default to the crate default value) (do nothing without the "cookie" feature or if `enable_cookie` is false)
+    pub fn cookie_name(self, value: impl Into<Cow<'a, str>>) -> Self {
+        Self {
+            cookie_name: value.into(),
+            ..self
+        }
+    }
+
+    /// Options for the cookie (default to `Default::default`)
+    pub fn cookie_options(self, value: CookieOptions) -> Self {
+        Self {
+            cookie_options: value,
+            ..self
+        }
+    }
+
+    /// Options for reading the visitor's preferred locales.
+    pub fn ssr_lang_header_getter(self, value: UseLocalesOptions) -> Self {
+        Self {
+            ssr_lang_header_getter: value,
+            ..self
+        }
+    }
 }
 
 impl Default for I18nContextOptions<'_> {

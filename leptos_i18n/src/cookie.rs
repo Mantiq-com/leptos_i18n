@@ -1,6 +1,5 @@
 //! The cookie that remembers the visitor's locale across page loads.
 
-use default_struct_builder::DefaultBuilder;
 use leptos::prelude::*;
 use std::sync::Arc;
 
@@ -32,11 +31,9 @@ impl SameSite {
 ///
 /// By default the cookie lasts for the browser session and carries no
 /// `Domain`, `Path`, `SameSite`, `Secure` or `HttpOnly` attribute.
-#[derive(DefaultBuilder)]
 pub struct CookieOptions {
     /// The [`Max-Age`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Set-Cookie#max-agenumber)
     /// attribute in seconds. Default: `None`, the cookie lasts for the browser session.
-    #[builder(into)]
     max_age: Option<i64>,
     /// Whether to set the [`HttpOnly`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Set-Cookie#httponly)
     /// attribute. Default: `false`. A browser cannot read or write such a cookie,
@@ -47,15 +44,12 @@ pub struct CookieOptions {
     secure: bool,
     /// The [`Domain`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Set-Cookie#domaindomain-value)
     /// attribute. Default: `None`, the cookie applies to the current host only.
-    #[builder(into)]
     domain: Option<String>,
     /// The [`Path`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Set-Cookie#pathpath-value)
     /// attribute. Default: `None`, the browser derives it from the current URL.
-    #[builder(into)]
     path: Option<String>,
     /// The [`SameSite`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Set-Cookie#samesitesamesite-value)
     /// attribute. Default: `None`, the attribute is not set.
-    #[builder(into)]
     same_site: Option<SameSite>,
     /// Returns the raw value of the `Cookie` request header on the server.
     ///
@@ -69,6 +63,100 @@ pub struct CookieOptions {
     /// current response; without them the default does nothing.
     #[cfg_attr(not(feature = "ssr"), allow(dead_code))]
     ssr_set_cookie: Arc<dyn Fn(&str) + Send + Sync>,
+}
+
+impl CookieOptions {
+    /// The [`Max-Age`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Set-Cookie#max-agenumber)
+    /// attribute in seconds. Default: `None`, the cookie lasts for the browser session.
+    pub fn max_age<OptionInnerType: Into<i64>>(
+        self,
+        value: impl Into<Option<OptionInnerType>>,
+    ) -> Self {
+        Self {
+            max_age: value.into().map(Into::into),
+            ..self
+        }
+    }
+
+    /// Whether to set the [`HttpOnly`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Set-Cookie#httponly)
+    /// attribute. Default: `false`. A browser cannot read or write such a cookie,
+    /// so the locale then only reaches the client through the server-rendered page.
+    pub fn http_only(self, value: bool) -> Self {
+        Self {
+            http_only: value,
+            ..self
+        }
+    }
+
+    /// Whether to set the [`Secure`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Set-Cookie#secure)
+    /// attribute. Default: `false`.
+    pub fn secure(self, value: bool) -> Self {
+        Self {
+            secure: value,
+            ..self
+        }
+    }
+
+    /// The [`Domain`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Set-Cookie#domaindomain-value)
+    /// attribute. Default: `None`, the cookie applies to the current host only.
+    pub fn domain<OptionInnerType: Into<String>>(
+        self,
+        value: impl Into<Option<OptionInnerType>>,
+    ) -> Self {
+        Self {
+            domain: value.into().map(Into::into),
+            ..self
+        }
+    }
+
+    /// The [`Path`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Set-Cookie#pathpath-value)
+    /// attribute. Default: `None`, the browser derives it from the current URL.
+    pub fn path<OptionInnerType: Into<String>>(
+        self,
+        value: impl Into<Option<OptionInnerType>>,
+    ) -> Self {
+        Self {
+            path: value.into().map(Into::into),
+            ..self
+        }
+    }
+
+    /// The [`SameSite`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Set-Cookie#samesitesamesite-value)
+    /// attribute. Default: `None`, the attribute is not set.
+    pub fn same_site<OptionInnerType: Into<SameSite>>(
+        self,
+        value: impl Into<Option<OptionInnerType>>,
+    ) -> Self {
+        Self {
+            same_site: value.into().map(Into::into),
+            ..self
+        }
+    }
+
+    /// Returns the raw value of the `Cookie` request header on the server.
+    ///
+    /// The `axum` and `actix` features provide a default that reads the current
+    /// request; without them the default returns `None`.
+    pub fn ssr_cookies_header_getter(
+        self,
+        value: impl Fn() -> Option<String> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            ssr_cookies_header_getter: Arc::new(value),
+            ..self
+        }
+    }
+
+    /// Appends a `Set-Cookie` header with the given value to the response on the server.
+    ///
+    /// The `axum` and `actix` features provide a default that writes to the
+    /// current response; without them the default does nothing.
+    pub fn ssr_set_cookie(self, value: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        Self {
+            ssr_set_cookie: Arc::new(value),
+            ..self
+        }
+    }
 }
 
 impl Default for CookieOptions {

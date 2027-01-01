@@ -1,12 +1,10 @@
 //! The locales the visitor prefers: the `Accept-Language` request header on
 //! the server, `navigator.languages` in the browser.
 
-use default_struct_builder::DefaultBuilder;
 use leptos::prelude::*;
 use std::sync::Arc;
 
 /// Options for reading the visitor's preferred locales.
-#[derive(DefaultBuilder)]
 pub struct UseLocalesOptions {
     /// Returns the raw value of the `Accept-Language` request header on the server.
     ///
@@ -14,6 +12,21 @@ pub struct UseLocalesOptions {
     /// request; without them the default returns `None`.
     #[cfg_attr(not(feature = "ssr"), allow(dead_code))]
     ssr_lang_header_getter: Arc<dyn Fn() -> Option<String> + Send + Sync>,
+}
+
+impl UseLocalesOptions {
+    /// Returns the raw value of the `Accept-Language` request header on the server.
+    ///
+    /// The `axum` and `actix` features provide a default that reads the current
+    /// request; without them the default returns `None`.
+    pub fn ssr_lang_header_getter(
+        self,
+        value: impl Fn() -> Option<String> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            ssr_lang_header_getter: Arc::new(value),
+        }
+    }
 }
 
 impl Default for UseLocalesOptions {

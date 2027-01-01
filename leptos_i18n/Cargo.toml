@@ -47,7 +47,6 @@ async-once-cell = { optional = true, workspace = true, default-features = true }
 js-sys = { optional = true, workspace = true, default-features = true }
 serde-wasm-bindgen = { optional = true, workspace = true, default-features = true }
 futures = { optional = true, workspace = true, default-features = true }
-default-struct-builder = { workspace = true, default-features = true }
 wasm-bindgen = { workspace = true, default-features = true }
 serde_json = { optional = true, workspace = true, default-features = true }
 
