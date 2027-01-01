@@ -2053,24 +2053,17 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.5",
- "tinystr",
 ]
 
 [[package]]
 name = "leptos_i18n_macro"
 version = "0.6.4"
 dependencies = [
- "fixed_decimal",
- "icu_locale",
  "leptos_i18n_codegen",
  "leptos_i18n_parser",
  "proc-macro2",
  "quote",
- "serde",
- "serde_json",
  "syn 3.0.5",
- "tinystr",
- "toml 1.1.5+spec-1.1.0",
 ]
 
 [[package]]
