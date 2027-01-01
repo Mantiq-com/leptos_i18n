@@ -120,18 +120,18 @@ pub fn to_token_stream(this: &Plurals, strings_count: usize) -> TokenStream {
 
     let locale_field = Key::new(LOCALE_FIELD_KEY).unwrap_at("LOCALE_FIELD_KEY");
     let other = &*this.other;
+    let count_key = &this.count_key;
 
     let captured_values = ParsedValue::captured_keys(this.forms.values().chain(Some(other)));
     let captured_values = captured_values.is_interpol().map(|keys| {
         let keys = keys
             .iter_keys()
+            .filter(|key| *key != count_key)
             .map(|key| quote!(let #key = core::clone::Clone::clone(&#key);));
         quote!(#(#keys)*)
     });
 
     let rule_type = PluralRuleType::from(this.rule_type);
-
-    let count_key = &this.count_key;
 
     let other_ts = parsed_value::to_token_stream(&this.other, strings_count);
     let other = either_of.wrap(this.forms.len(), other_ts);
@@ -139,6 +139,7 @@ pub fn to_token_stream(this: &Plurals, strings_count: usize) -> TokenStream {
     quote! {
         {
             #captured_values
+            let #count_key = core::clone::Clone::clone(&#count_key);
             let _plural_rules = l_i18n_crate::__private::get_plural_rules(#locale_field, #rule_type);
             move || {
                 match _plural_rules.category_for(#count_key()) {

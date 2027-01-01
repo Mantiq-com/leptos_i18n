@@ -930,3 +930,45 @@ fn show_keys_only_and_context_providers_options() {
         );
     }
 }
+
+#[test]
+fn plurals_and_ranges_clone_count_key_even_when_unreferenced_in_arms() {
+    let (code, diag) = gen_code(
+        &[(
+            "en",
+            r#"{
+                "int_range": [["none", 0], ["many"]],
+                "float_range": ["f64", ["zero", 0.0], ["other"]]
+            }"#,
+        )],
+        &[],
+    )
+    .unwrap();
+    assert!(diag.errors().is_empty(), "{:?}", diag.errors());
+    assert!(
+        code.matches("let var_count = core :: clone :: Clone :: clone (& var_count) ;")
+            .count()
+            >= 2,
+        "both integer and float ranges must clone var_count before move ||:\n{code}"
+    );
+
+    #[cfg(feature = "plurals")]
+    {
+        let (code, diag) = gen_code(
+            &[(
+                "en",
+                r#"{
+                    "items_one": "one item",
+                    "items_other": "many items"
+                }"#,
+            )],
+            &[],
+        )
+        .unwrap();
+        assert!(diag.errors().is_empty(), "{:?}", diag.errors());
+        assert!(
+            code.contains("let var_count = core :: clone :: Clone :: clone (& var_count) ;"),
+            "plurals must clone var_count before move || even when arms do not interpolate it:\n{code}"
+        );
+    }
+}

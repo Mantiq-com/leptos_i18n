@@ -193,7 +193,7 @@ fn missing_ranges_arm<T: IntegerRangeNumber>(
     Some(quote!(_ => core::compile_error!(#msg)))
 }
 
-fn to_tokens_integers_string<T: IntegerRangeNumber>(
+fn to_tokens_integers_string<T: IntegerRangeNumber + RangeNumberTokens>(
     ranges: &[(Range<T>, ParsedValue)],
     count_key: &Key,
     strings_count: usize,
@@ -218,7 +218,7 @@ fn to_tokens_integers_string<T: IntegerRangeNumber>(
     }
 }
 
-fn to_tokens_floats_string<T: RangeNumber>(
+fn to_tokens_floats_string<T: RangeNumberTokens>(
     ranges: &[(Range<T>, ParsedValue)],
     count_key: &Key,
     strings_count: usize,
@@ -244,7 +244,7 @@ fn to_tokens_floats_string<T: RangeNumber>(
     }
 }
 
-fn to_tokens_integers<T: IntegerRangeNumber>(
+fn to_tokens_integers<T: IntegerRangeNumber + RangeNumberTokens>(
     ranges: &[(Range<T>, ParsedValue)],
     count_key: &Key,
     strings_count: usize,
@@ -261,6 +261,7 @@ fn to_tokens_integers<T: IntegerRangeNumber>(
     let captured_values = captured_values.is_interpol().map(|keys| {
         let keys = keys
             .iter_keys()
+            .filter(|key| *key != count_key)
             .map(|key| quote!(let #key = core::clone::Clone::clone(&#key);));
         quote!(#(#keys)*)
     });
@@ -280,12 +281,13 @@ fn to_tokens_integers<T: IntegerRangeNumber>(
     quote! {
         {
             #captured_values
+            let #count_key = core::clone::Clone::clone(&#count_key);
             move || #match_statement
         }
     }
 }
 
-fn to_tokens_floats<T: RangeNumber>(
+fn to_tokens_floats<T: RangeNumberTokens>(
     ranges: &[(Range<T>, ParsedValue)],
     count_key: &Key,
     strings_count: usize,
@@ -309,6 +311,7 @@ fn to_tokens_floats<T: RangeNumber>(
     let captured_values = captured_values.is_interpol().map(|keys| {
         let keys = keys
             .iter_keys()
+            .filter(|key| *key != count_key)
             .map(|key| quote!(let #key = core::clone::Clone::clone(&#key);));
         quote!(#(#keys)*)
     });
@@ -316,6 +319,7 @@ fn to_tokens_floats<T: RangeNumber>(
     quote! {
         {
             #captured_values
+            let #count_key = core::clone::Clone::clone(&#count_key);
             move || {
                 let plural_count = #count_key();
                 #ifs
@@ -390,41 +394,99 @@ pub fn as_string_impl(this: &Ranges, strings_count: usize) -> TokenStream {
     }
 }
 
-fn range_to_condition<T: RangeNumber>(range: &Range<T>) -> Option<TokenStream> {
+trait RangeNumberTokens: RangeNumber {
+    fn to_range_tokens(self) -> TokenStream;
+}
+
+macro_rules! impl_int_range_tokens {
+    ($($t:ty),*) => {
+        $(
+            impl RangeNumberTokens for $t {
+                fn to_range_tokens(self) -> TokenStream {
+                    self.to_token_stream()
+                }
+            }
+        )*
+    };
+}
+
+impl_int_range_tokens!(i8, i16, i32, i64, u8, u16, u32, u64);
+
+impl RangeNumberTokens for f32 {
+    fn to_range_tokens(self) -> TokenStream {
+        if self.is_nan() {
+            quote!(f32::NAN)
+        } else if self == f32::INFINITY {
+            quote!(f32::INFINITY)
+        } else if self == f32::NEG_INFINITY {
+            quote!(f32::NEG_INFINITY)
+        } else {
+            self.to_token_stream()
+        }
+    }
+}
+
+impl RangeNumberTokens for f64 {
+    fn to_range_tokens(self) -> TokenStream {
+        if self.is_nan() {
+            quote!(f64::NAN)
+        } else if self == f64::INFINITY {
+            quote!(f64::INFINITY)
+        } else if self == f64::NEG_INFINITY {
+            quote!(f64::NEG_INFINITY)
+        } else {
+            self.to_token_stream()
+        }
+    }
+}
+
+fn range_to_condition<T: RangeNumberTokens>(range: &Range<T>) -> Option<TokenStream> {
     match range {
-        Range::Exact(exact) => Some(quote!(plural_count == #exact)),
+        Range::Exact(exact) => {
+            let exact = exact.to_range_tokens();
+            Some(quote!(plural_count == #exact))
+        }
         Range::Bounds { .. } => {
             let ts = range_to_token_stream(range);
             Some(quote!(core::ops::RangeBounds::contains(&(#ts), &plural_count)))
         }
         Range::Multiple(conditions) => {
-            let mut conditions = conditions.iter().filter_map(range_to_condition);
-            let first = conditions.next();
-            Some(quote!(#first #(|| #conditions)*))
+            let mut mapped = Vec::with_capacity(conditions.len());
+            for cond in conditions {
+                mapped.push(range_to_condition(cond)?);
+            }
+            let mut iter = mapped.into_iter();
+            let first = iter.next()?;
+            Some(quote!(#first #(|| #iter)*))
         }
         Range::Fallback => None,
     }
 }
 
-fn range_to_token_stream<T: RangeNumber>(range: &Range<T>) -> proc_macro2::TokenStream {
+fn range_to_token_stream<T: RangeNumberTokens>(range: &Range<T>) -> proc_macro2::TokenStream {
     match range {
-        Range::Exact(num) => quote!(#num),
+        Range::Exact(num) => num.to_range_tokens(),
         Range::Bounds {
             start,
             end: Bound::Included(end),
         } => {
+            let start = start.map(RangeNumberTokens::to_range_tokens);
+            let end = end.to_range_tokens();
             quote!(#start..=#end)
         }
         Range::Bounds {
             start,
             end: Bound::Unbounded,
         } => {
+            let start = start.map(RangeNumberTokens::to_range_tokens);
             quote!(#start..)
         }
         Range::Bounds {
             start,
             end: Bound::Excluded(end),
         } => {
+            let start = start.map(RangeNumberTokens::to_range_tokens);
+            let end = end.to_range_tokens();
             quote!(#start..#end)
         }
         Range::Fallback => quote!(_),
@@ -480,5 +542,21 @@ mod tests {
         assert_eq!(uncovered_intervals(&ranges::<u8>([])), [(0, 255)]);
         // exclusive end
         assert_eq!(uncovered_intervals(&ranges::<u8>(["..255"])), [(255, 255)]);
+    }
+
+    #[test]
+    fn float_range_condition_handles_fallback_and_non_finite() {
+        let with_fallback = Range::Multiple(vec![Range::Exact(1.0f64), Range::Fallback]);
+        assert!(range_to_condition(&with_fallback).is_none());
+
+        let inf_cond = range_to_condition(&Range::Exact(f32::INFINITY))
+            .unwrap()
+            .to_string();
+        assert!(inf_cond.contains("f32 :: INFINITY"), "{inf_cond}");
+
+        let nan_cond = range_to_condition(&Range::Exact(f64::NAN))
+            .unwrap()
+            .to_string();
+        assert!(nan_cond.contains("f64 :: NAN"), "{nan_cond}");
     }
 }
