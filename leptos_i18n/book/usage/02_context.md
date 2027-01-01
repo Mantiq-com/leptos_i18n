@@ -145,7 +145,7 @@ fn MyI18nProvider(
 ) -> impl IntoView {
     let my_cookie_options: CookieOptions = /* create your options here */;
     let ssr_lang_header_getter: UseLocalesOptions = /* create your options here */;
-    let mut options = I18nContextOptions::<Locale>::default()
+    let mut options = I18nContextOptions::default()
         .cookie_options(my_cookie_options)
         .ssr_lang_header_getter(ssr_lang_header_getter);
     if let Some(enable_cookie) = enable_cookie {
