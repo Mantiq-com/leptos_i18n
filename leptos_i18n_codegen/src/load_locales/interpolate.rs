@@ -350,8 +350,10 @@ impl Interpolation {
                 &locale_field,
                 &fields,
                 &locales,
+                key_path,
                 locale_type_ident,
                 &computed_defaults,
+                options,
             );
             let builder_display = Self::builder_string_build_fns(
                 enum_ident,
@@ -672,8 +674,10 @@ impl Interpolation {
         locale_field: &Key,
         fields: &[Field],
         locales: &[&Locale],
+        key_path: &KeyPath,
         locale_type_ident: &syn::Ident,
         defaults: &BTreeMap<Key, BTreeSet<Key>>,
+        options: &ParseOptions,
     ) -> TokenStream {
         let left_generics = fields.iter().flat_map(Field::as_fmt_bounded_generic);
 
@@ -684,23 +688,35 @@ impl Interpolation {
             .flat_map(Field::as_right_generics)
             .collect::<Vec<_>>();
 
-        let fields_key = fields.iter().map(|f| &f.key);
-
-        let destructure = quote!(let #ident { #(#fields_key,)* #locale_field, .. } = &self.1;);
-
-        let translations_holder_enum_ident = format_ident!("{}Enum", display_struct_ident);
-        let locales_impls = Self::create_locale_string_impl(
-            key,
-            &translations_holder_enum_ident,
-            locales,
-            locale_type_ident,
-            defaults,
-        );
-
         let str_name = display_struct_ident.to_string();
 
-        let translations_holder_enum = if cfg!(all(feature = "dynamic_load", not(feature = "ssr")))
-        {
+        let translations_holder_enum_ident = format_ident!("{}Enum", display_struct_ident);
+        let display_body = if options.show_keys_only {
+            let key_str = key_path.to_string_with_key(key);
+            quote!(__formatter.write_str(#key_str))
+        } else {
+            let fields_key = fields.iter().map(|f| &f.key);
+            let locales_impls = Self::create_locale_string_impl(
+                key,
+                &translations_holder_enum_ident,
+                locales,
+                locale_type_ident,
+                defaults,
+            );
+            quote! {
+                let #ident { #(#fields_key,)* #locale_field, .. } = &self.1;
+                match self.0 {
+                    #(
+                        #locales_impls,
+                    )*
+                }
+            }
+        };
+
+        let async_load = cfg!(all(feature = "dynamic_load", not(feature = "ssr")));
+        let translations_holder_enum = if options.show_keys_only {
+            quote!()
+        } else if async_load {
             let translations_holder_enum_ident_variants = locales.iter().map(|locale| {
                 let top_locale = &locale.top_locale_name.ident;
                 let strings_count = locale.top_locale_string_count;
@@ -725,7 +741,16 @@ impl Interpolation {
             }
         };
 
-        let new_fn = if cfg!(all(feature = "dynamic_load", not(feature = "ssr"))) {
+        let translations_field =
+            (!options.show_keys_only).then(|| quote!(#translations_holder_enum_ident,));
+        let new_fn = if options.show_keys_only {
+            let maybe_async = async_load.then(|| quote!(async));
+            quote! {
+                pub #maybe_async fn new(builder: #ident<#(#raw_generics,)*>) -> Self {
+                    #display_struct_ident(builder)
+                }
+            }
+        } else if async_load {
             let match_arms = locales.iter().map(|locale| {
                 let defaulted = defaults.get(&locale.top_locale_name).map(|defaulted_locales| {
                     defaulted_locales.iter().map(|key| {
@@ -765,7 +790,7 @@ impl Interpolation {
             #translations_holder_enum
 
             #[allow(non_camel_case_types, non_snake_case)]
-            struct #display_struct_ident<#(#raw_generics,)*>(#translations_holder_enum_ident, #ident<#(#raw_generics,)*>);
+            struct #display_struct_ident<#(#raw_generics,)*>(#translations_field #ident<#(#raw_generics,)*>);
 
             #[allow(non_camel_case_types)]
             impl<#(#raw_generics,)*> core::fmt::Debug for #display_struct_ident<#(#raw_generics,)*> {
@@ -777,12 +802,7 @@ impl Interpolation {
             #[allow(non_camel_case_types)]
             impl<#(#left_generics,)*> ::core::fmt::Display for #display_struct_ident<#(#right_generics,)*> {
                 fn fmt(&self, __formatter: &mut ::core::fmt::Formatter<'_>) -> core::fmt::Result {
-                    #destructure
-                    match self.0 {
-                        #(
-                            #locales_impls,
-                        )*
-                    }
+                    #display_body
                 }
             }
 
@@ -811,10 +831,15 @@ impl Interpolation {
 
         if options.show_keys_only {
             let key = key_path.to_string_with_key(key);
+            let fn_sig = if cfg!(all(feature = "dynamic_load", not(feature = "ssr"))) {
+                quote!(pub async fn into_view(self) -> impl l_i18n_crate::reexports::leptos::IntoView + Clone + 'static)
+            } else {
+                quote!(pub fn into_view(self) -> impl l_i18n_crate::__private::InterpolatedView)
+            };
             return quote! {
                 #[allow(non_camel_case_types)]
                 impl<#(#left_generics,)*> #ident<#(#right_generics,)*> {
-                    pub fn into_view(self) -> impl l_i18n_crate::reexports::leptos::IntoView + Clone + 'static {
+                    #fn_sig {
                         let _ = self;
                         #key
                     }

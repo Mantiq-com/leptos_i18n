@@ -818,6 +818,12 @@ fn create_locale_type_inner<const IS_TOP: bool>(
                                 }
                             }
                         }
+                    } else if cfg!(not(feature = "ssr")) {
+                        quote! {
+                            #enum_ident::#ident #defaulted => {
+                                l_i18n_crate::__private::LitWrapper::new(#lit)
+                            }
+                        }
                     } else {
                         quote! {
                             #enum_ident::#ident #defaulted => {

@@ -875,3 +875,58 @@ fn files_per_namespace_without_namespaces_in_config() {
         "{err:?}"
     );
 }
+
+#[test]
+fn non_string_literal_codegen_matches_dynamic_load_mode() {
+    let (code, diag) = gen_code(&[("en", r#"{ "flag": true, "num": 42 }"#)], &[]).unwrap();
+    assert!(diag.errors().is_empty(), "{:?}", diag.errors());
+    if cfg!(all(feature = "dynamic_load", not(feature = "ssr"))) {
+        assert!(
+            !code.contains("LitWrapperFut :: new_not_fut"),
+            "non-SSR dynamic_load async block must return LitWrapper::new, not LitWrapperFut::new_not_fut:\n{code}"
+        );
+        assert!(code.contains("LitWrapper :: new (true)"));
+    } else if cfg!(all(feature = "dynamic_load", feature = "ssr")) {
+        assert!(code.contains("LitWrapperFut :: new_not_fut (true)"));
+    } else {
+        assert!(code.contains("LitWrapper :: new"));
+    }
+}
+
+#[test]
+fn show_keys_only_and_context_providers_options() {
+    let t_files = new_files(&[(None, &[("en", r#"{ "greet": "Hello {{ name }}" }"#)])]);
+    let cfg = Config::new("en")
+        .unwrap()
+        .translations_uri("test")
+        .parse_options(
+            ParseOptions::default()
+                .show_keys_only(true)
+                .interpolate_display(true)
+                .context_providers(false),
+        );
+    let parsed = parse_locales_with_files(&t_files, cfg).unwrap();
+    let code = leptos_i18n_codegen::gen_code(&parsed, None, false, None, false)
+        .unwrap()
+        .to_string();
+
+    assert!(
+        !code.contains("mod providers") && !code.contains("pub fn I18nContextProvider"),
+        "context_providers(false) should omit the providers module and I18nContextProvider"
+    );
+    assert!(
+        !code.contains("I18nSubContextProvider"),
+        "context_providers(false) should omit I18nSubContextProvider"
+    );
+    assert!(
+        code.contains("let _ = self ; \"greet\""),
+        "show_keys_only should emit key path in into_view:\n{code}"
+    );
+    assert!(code.contains("__formatter . write_str (\"greet\")"));
+    if cfg!(all(feature = "dynamic_load", not(feature = "ssr"))) {
+        assert!(
+            code.contains("pub async fn into_view"),
+            "dynamic_load + not(ssr) show_keys_only must emit async into_view:\n{code}"
+        );
+    }
+}
