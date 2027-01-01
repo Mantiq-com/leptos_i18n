@@ -18,11 +18,11 @@ impl syn::parse::Parse for ParsedInput {
         let comma = input.parse::<Comma>();
         let interpolations = match comma {
             Ok(_) => {
-                let interpolations = input
+                let interpolations: Vec<_> = input
                     .parse_terminated(InterpolatedValue::parse, Comma)?
                     .into_iter()
                     .collect();
-                Some(interpolations)
+                (!interpolations.is_empty()).then_some(interpolations)
             }
             Err(_) if input.is_empty() => None,
             Err(err) => return Err(err),

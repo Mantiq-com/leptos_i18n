@@ -1,4 +1,4 @@
-use proc_macro2::{TokenStream, TokenTree};
+use proc_macro2::{Span, TokenStream, TokenTree};
 use quote::{ToTokens, TokenStreamExt, format_ident, quote};
 use syn::{Expr, Ident, Token, buffer::Cursor, parse::ParseBuffer};
 
@@ -6,14 +6,20 @@ use super::OutputType;
 
 pub enum InterpolatedValue {
     // form t!(i18n, key, count)
-    Var(Ident),
+    Var {
+        key: Ident,
+        binding: Ident,
+    },
     // form t!(i18n, key, count = ..)
     AssignedVar {
         key: Ident,
         value: Expr,
     },
     // form t!(i18n, key, <count>)
-    Comp(Ident),
+    Comp {
+        key: Ident,
+        binding: Ident,
+    },
     // form t!(i18n, key, <count> = ..)
     AssignedComp {
         key: Ident,
@@ -67,10 +73,12 @@ impl syn::parse::Parse for InterpolatedValue {
 
         let key = input.parse::<Ident>()?;
 
-        let self_closed = input.peek(Token![/]);
-        if self_closed {
+        let self_closed = if is_comp && input.peek(Token![/]) {
             input.parse::<Token![/]>()?;
-        }
+            true
+        } else {
+            false
+        };
 
         if is_comp {
             input.parse::<Token![>]>()?;
@@ -78,7 +86,7 @@ impl syn::parse::Parse for InterpolatedValue {
 
         let value = if input.peek(Token![=]) {
             input.parse::<Token![=]>()?;
-            if input.peek(Token![<]) {
+            if is_comp && input.peek(Token![<]) {
                 let (comp_name, attrs) = input.call(parse_view_component)?;
                 InterpolatedValue::DirectComp {
                     key,
@@ -95,9 +103,11 @@ impl syn::parse::Parse for InterpolatedValue {
                 }
             }
         } else if is_comp {
-            InterpolatedValue::Comp(key)
+            let binding = Self::binding_ident(&key, false);
+            InterpolatedValue::Comp { key, binding }
         } else {
-            InterpolatedValue::Var(key)
+            let binding = Self::binding_ident(&key, true);
+            InterpolatedValue::Var { key, binding }
         };
         Ok(value)
     }
@@ -106,7 +116,9 @@ impl syn::parse::Parse for InterpolatedValue {
 impl InterpolatedValue {
     pub fn get_ident(&self) -> Option<&Ident> {
         match self {
-            InterpolatedValue::Var(ident) | InterpolatedValue::Comp(ident) => Some(ident),
+            InterpolatedValue::Var { binding, .. } | InterpolatedValue::Comp { binding, .. } => {
+                Some(binding)
+            }
             InterpolatedValue::AssignedVar { .. }
             | InterpolatedValue::AssignedComp { .. }
             | InterpolatedValue::DirectComp { .. } => None,
@@ -121,12 +133,21 @@ impl InterpolatedValue {
         }
     }
 
+    fn binding_ident(ident: &Ident, variable: bool) -> Ident {
+        if variable {
+            format_ident!("__i18n_var_{}", ident, span = Span::mixed_site())
+        } else {
+            format_ident!("__i18n_comp_{}", ident, span = Span::mixed_site())
+        }
+    }
+
     pub fn param(&mut self, output_type: OutputType) -> (Ident, TokenStream) {
         match self {
-            InterpolatedValue::Var(ident) => (ident.clone(), quote!(#ident)),
-            InterpolatedValue::Comp(ident) => (ident.clone(), quote!(#ident)),
+            InterpolatedValue::Var { key, binding } => (binding.clone(), quote!(#key)),
+            InterpolatedValue::Comp { key, binding } => (binding.clone(), quote!(#key)),
             InterpolatedValue::AssignedVar { key, value } => {
                 let key = key.clone();
+                let binding = Self::binding_ident(&key, true);
                 let ts = match value {
                     Expr::Closure(closure)
                         if output_type == OutputType::View && closure.inputs.is_empty() =>
@@ -135,14 +156,21 @@ impl InterpolatedValue {
                     }
                     _ => quote!(#value),
                 };
-                *self = InterpolatedValue::Var(key.clone());
-                (key.clone(), ts)
+                *self = InterpolatedValue::Var {
+                    key,
+                    binding: binding.clone(),
+                };
+                (binding, ts)
             }
             InterpolatedValue::AssignedComp { key, value } => {
                 let key = key.clone();
+                let binding = Self::binding_ident(&key, false);
                 let ts = quote!(#value);
-                *self = InterpolatedValue::Comp(key.clone());
-                (key.clone(), ts)
+                *self = InterpolatedValue::Comp {
+                    key,
+                    binding: binding.clone(),
+                };
+                (binding, ts)
             }
             InterpolatedValue::DirectComp {
                 key,
@@ -166,8 +194,12 @@ impl InterpolatedValue {
                     }
                 };
                 let key = key.clone();
-                *self = InterpolatedValue::Comp(key.clone());
-                (key.clone(), ts)
+                let binding = Self::binding_ident(&key, false);
+                *self = InterpolatedValue::Comp {
+                    key,
+                    binding: binding.clone(),
+                };
+                (binding, ts)
             }
         }
     }
@@ -176,13 +208,13 @@ impl InterpolatedValue {
 impl ToTokens for InterpolatedValue {
     fn to_token_stream(&self) -> TokenStream {
         match self {
-            InterpolatedValue::Var(ident) => {
-                let var_ident = Self::format_ident(ident, true);
-                quote!(#var_ident(#ident))
+            InterpolatedValue::Var { key, binding } => {
+                let var_ident = Self::format_ident(key, true);
+                quote!(#var_ident(#binding))
             }
-            InterpolatedValue::Comp(ident) => {
-                let comp_ident = Self::format_ident(ident, false);
-                quote!(#comp_ident(#ident))
+            InterpolatedValue::Comp { key, binding } => {
+                let comp_ident = Self::format_ident(key, false);
+                quote!(#comp_ident(#binding))
             }
             InterpolatedValue::AssignedVar { .. }
             | InterpolatedValue::AssignedComp { .. }

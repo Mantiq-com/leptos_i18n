@@ -1,5 +1,5 @@
 use interpolate::InterpolatedValue;
-use proc_macro2::TokenStream;
+use proc_macro2::{Span, TokenStream};
 use quote::{ToTokens, quote};
 use syn::parse_macro_input;
 
@@ -62,6 +62,8 @@ pub fn t_macro_inner(
     let get_key = input_type.get_key(context, keys);
     let (builder_fn, build_fn) = output_type.build_fns();
 
+    let builder_ident = syn::Ident::new("__i18n_builder", Span::mixed_site());
+
     let (inner, params) = if let Some(interpolations) = interpolations.as_mut() {
         let (keys, values): (Vec<_>, Vec<_>) = interpolations
             .iter_mut()
@@ -81,12 +83,12 @@ pub fn t_macro_inner(
 
         let inner = quote! {
             {
-                let _builder = #get_key.#builder_fn();
+                let #builder_ident = #get_key.#builder_fn();
                 #(
-                    let _builder = _builder.#interpolations;
+                    let #builder_ident = #builder_ident.#interpolations;
                 )*
                 #[deny(deprecated)]
-                _builder.#build_fn()
+                #builder_ident.#build_fn()
             }
         };
 
@@ -94,9 +96,9 @@ pub fn t_macro_inner(
     } else {
         let inner = quote! {
             {
-                let _builder = #get_key.#builder_fn();
+                let #builder_ident = #get_key.#builder_fn();
                 #[deny(deprecated)]
-                _builder.#build_fn()
+                #builder_ident.#build_fn()
             }
         };
         (inner, None)

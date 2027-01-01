@@ -80,3 +80,24 @@ fn interpolated_key() {
         assert_eq_rendered!(t!(i18n, click_count, count = 3), "Vous avez cliqué 3 fois");
     });
 }
+
+#[test]
+fn trailing_comma_param_shadowing_and_qualified_path() {
+    with_context(Locale::en, |count| {
+        // Trailing comma keeps the plain Copy TranslatedText path.
+        let text = t!(count, click_to_change_lang,);
+        let copy = text;
+        let [text, _] = [text, t!(count, click_to_change_lang)];
+        assert_eq_rendered!(text, "Click to change language");
+        assert_eq_rendered!(copy, "Click to change language");
+
+        // Parameter name matching the context variable name must not shadow it.
+        assert_eq_rendered!(t!(count, click_count, count = 7), "You clicked 7 times");
+
+        // Qualified path expression starting with `<` must parse as an Expr, not a component.
+        assert_eq_rendered!(
+            t!(count, click_count, count = <i32 as Default>::default()),
+            "You clicked 0 times"
+        );
+    });
+}
