@@ -790,45 +790,46 @@ impl ParsedValue {
             return Ok(());
         };
 
-        let val_loc = Loc {
-            locale: loc.locale,
-            key_path: foreign_key_path,
-        };
-        let Some(value) = values.get_value_at(&val_loc) else {
-            return Err(Error::MissingForeignKey {
-                foreign_key: foreign_key_path.to_owned(),
-                loc: loc.into(),
+        let mut target_locale = loc.locale;
+        let value = loop {
+            let val_loc = Loc {
+                locale: target_locale,
+                key_path: foreign_key_path,
+            };
+            let Some(value) = values.get_value_at(&val_loc) else {
+                return Err(Error::MissingForeignKey {
+                    foreign_key: foreign_key_path.to_owned(),
+                    loc: loc.into(),
+                }
+                .into());
+            };
+
+            if matches!(value, ParsedValue::Default) {
+                // this check is normally done in a later step for optimisations (Locale::make_builder_keys),
+                // but we still need to do it here to avoid infinite loop
+                // this case happen if a foreign key point to an explicit default in the default locale
+                // pretty niche, but would cause a rustc stack overflow if not done.
+                if target_locale == default_locale {
+                    return Err(Error::ExplicitDefaultInDefault(foreign_key_path.to_owned()).into());
+                }
+                target_locale = default_locale;
+                continue;
             }
-            .into());
+
+            break value;
         };
 
-        if matches!(value, ParsedValue::Default) {
-            // this check is normally done in a later step for optimisations (Locale::make_builder_keys),
-            // but we still need to do it here to avoid infinite loop
-            // this case happen if a foreign key point to an explicit default in the default locale
-            // pretty niche, but would cause a rustc stack overflow if not done.
-            if loc.locale == default_locale {
-                return Err(Error::ExplicitDefaultInDefault(loc.key_path.to_owned()).into());
-            } else {
-                let loc = Loc {
-                    locale: default_locale,
-                    key_path: loc.key_path,
-                };
-                return Self::resolve_foreign_key_inner(foreign_key, values, &loc, default_locale);
-            }
-        }
-
         let val_loc = Loc {
-            locale: loc.locale,
+            locale: target_locale,
             key_path: foreign_key_path,
         };
 
         // possibility that the foreign key must be resolved too
         value.resolve_foreign_key(values, &val_loc, default_locale)?;
 
-        // possibility that args must resolve too
+        // resolve arguments in the caller's locale and location
         for arg in args.values() {
-            arg.resolve_foreign_key(values, &val_loc, default_locale)?;
+            arg.resolve_foreign_key(values, loc, default_locale)?;
         }
 
         let value = value.populate(args, foreign_key_path, loc)?;

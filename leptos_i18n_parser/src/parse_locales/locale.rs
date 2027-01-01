@@ -499,6 +499,37 @@ impl LocalesOrNamespaces {
         }
     }
 
+    pub(super) fn resolve_foreign_keys(&self, default_locale: &Key) -> Result<()> {
+        match self {
+            LocalesOrNamespaces::NameSpaces(namespaces) => {
+                for namespace in namespaces {
+                    let mut key_path = KeyPath::new(Some(namespace.key.clone()));
+                    for locale in &namespace.locales {
+                        locale.resolve_foreign_keys(
+                            self,
+                            &locale.name,
+                            &mut key_path,
+                            default_locale,
+                        )?;
+                    }
+                }
+                Ok(())
+            }
+            LocalesOrNamespaces::Locales(locales) => {
+                let mut key_path = KeyPath::new(None);
+                for locale in locales {
+                    locale.resolve_foreign_keys(
+                        self,
+                        &locale.name,
+                        &mut key_path,
+                        default_locale,
+                    )?;
+                }
+                Ok(())
+            }
+        }
+    }
+
     pub fn get_value_at(&self, loc: &Loc) -> Option<&'_ ParsedValue> {
         let locale = match (&loc.key_path.namespace, self) {
             (None, LocalesOrNamespaces::NameSpaces(_))
@@ -555,6 +586,36 @@ impl Locale {
                 err,
             })?;
         Ok(locale)
+    }
+
+    fn resolve_foreign_keys(
+        &self,
+        values: &LocalesOrNamespaces,
+        locale: &Key,
+        key_path: &mut KeyPath,
+        default_locale: &Key,
+    ) -> Result<()> {
+        for (key, value) in &self.keys {
+            let mut pushed_key = key_path.push_key(key.clone());
+            match value {
+                ParsedValue::Subkeys(Some(subkeys)) => {
+                    subkeys.resolve_foreign_keys(
+                        values,
+                        locale,
+                        &mut pushed_key,
+                        default_locale,
+                    )?;
+                }
+                _ => {
+                    let loc = Loc {
+                        locale,
+                        key_path: &pushed_key,
+                    };
+                    value.resolve_foreign_key(values, &loc, default_locale)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn get_value_at(&self, path: &[Key]) -> Option<&'_ ParsedValue> {

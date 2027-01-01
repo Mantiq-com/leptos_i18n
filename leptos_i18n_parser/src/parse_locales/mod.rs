@@ -27,7 +27,7 @@ use crate::{
         options::{Config, ParseOptions},
         parsed_value::ParsedValue,
     },
-    utils::{Key, KeyPath, Loc, Location, UnwrapAt},
+    utils::{Key, KeyPath, Location, UnwrapAt},
 };
 
 pub const VAR_COUNT_KEY: &str = "var_count";
@@ -100,16 +100,12 @@ pub fn parse_locales_raw(
 pub fn make_builder_keys(
     mut locales: LocalesOrNamespaces,
     cfg: &Config,
-    foreign_keys_paths: ForeignKeysPaths,
+    _foreign_keys_paths: ForeignKeysPaths,
     diag: &Diagnostics,
 ) -> Result<BuildersKeys> {
     locales.merge_plurals(diag)?;
 
-    resolve_foreign_keys(
-        &locales,
-        &cfg.default_locale,
-        foreign_keys_paths.into_inner(),
-    )?;
+    locales.resolve_foreign_keys(&cfg.default_locale)?;
 
     check_locales(locales, &cfg.extensions, diag, &cfg.options)
 }
@@ -145,24 +141,6 @@ pub fn parse_locales_with_files(files: &TranslationFiles, cfg: Config) -> Result
 
 pub fn parse_locales(cargo_manifest_dir: Option<PathBuf>, cfg: Config) -> Result<ParsedLocales> {
     parse_locales_inner(parse_locales_raw(cargo_manifest_dir, &cfg)?, cfg)
-}
-
-fn resolve_foreign_keys(
-    values: &LocalesOrNamespaces,
-    default_locale: &Key,
-    foreign_keys_paths: BTreeSet<Location>,
-) -> Result<()> {
-    for loc in foreign_keys_paths {
-        let loc = Loc {
-            locale: &loc.locale,
-            key_path: &loc.key_path,
-        };
-        let value = values
-            .get_value_at(&loc)
-            .unwrap_at("resolve_foreign_keys_1");
-        value.resolve_foreign_key(values, &loc, default_locale)?;
-    }
-    Ok(())
 }
 
 fn check_locales(
@@ -484,5 +462,124 @@ mod tests {
         check_fallback!(icu_locales, "en-Latn", "en");
         check_fallback!(icu_locales, "en-US", "en");
         check_fallback!(icu_locales, "en"); // default
+    }
+
+    #[test]
+    fn defaulted_foreign_key_and_colliding_subkey_resolve_without_panic() {
+        use super::files::LocaleFiles;
+        use std::borrow::Cow;
+
+        let cfg = Config::new("en").unwrap().add_locale("fr").unwrap();
+        let files = TranslationFiles::Locales {
+            locales: LocaleFiles {
+                files: HashMap::from([
+                    (
+                        "en",
+                        (
+                            None,
+                            Cow::Borrowed(
+                                r#"{
+                                    "target": "Hello {{ x }}",
+                                    "arg_en": "World",
+                                    "use_defaulted": "$t(target, {\"x\": \"$t(arg_en)\"})"
+                                }"#,
+                            ),
+                        ),
+                    ),
+                    (
+                        "fr",
+                        (
+                            None,
+                            Cow::Borrowed(
+                                r#"{
+                                    "target": null,
+                                    "arg_fr": "Monde",
+                                    "use_defaulted": "$t(target, {\"x\": \"$t(arg_fr)\"})"
+                                }"#,
+                            ),
+                        ),
+                    ),
+                ]),
+            },
+        };
+
+        let parsed = parse_locales_with_files(&files, cfg).unwrap();
+        assert!(
+            parsed.diag.errors().is_empty(),
+            "{:?}",
+            parsed.diag.errors()
+        );
+
+        // Colliding subkey containing a foreign key must report CollidingKeys instead of panicking.
+        let cfg_col = Config::new("en").unwrap();
+        let files_col = TranslationFiles::Locales {
+            locales: LocaleFiles {
+                files: HashMap::from([(
+                    "en",
+                    (
+                        None,
+                        Cow::Borrowed(r#"{ "a_b": "plain", "a-b": { "nested": "$t(a_b)" } }"#),
+                    ),
+                )]),
+            },
+        };
+        let parsed_col = parse_locales_with_files(&files_col, cfg_col).unwrap();
+        assert!(
+            parsed_col
+                .diag
+                .errors()
+                .iter()
+                .any(|e| matches!(e, Error::CollidingKeys { .. })),
+            "expected CollidingKeys diagnostic, got {:?}",
+            parsed_col.diag.errors()
+        );
+    }
+
+    #[cfg(feature = "plurals")]
+    #[test]
+    fn foreign_key_inside_plural_resolves_without_panic() {
+        use super::files::LocaleFiles;
+        use std::borrow::Cow;
+
+        let cfg = Config::new("en").unwrap().add_locale("fr").unwrap();
+        let files = TranslationFiles::Locales {
+            locales: LocaleFiles {
+                files: HashMap::from([
+                    (
+                        "en",
+                        (
+                            None,
+                            Cow::Borrowed(
+                                r#"{
+                                    "item": "apple",
+                                    "basket_one": "1 $t(item)",
+                                    "basket_other": "{{ count }} $t(item)s"
+                                }"#,
+                            ),
+                        ),
+                    ),
+                    (
+                        "fr",
+                        (
+                            None,
+                            Cow::Borrowed(
+                                r#"{
+                                    "item": "pomme",
+                                    "basket_one": "1 $t(item)",
+                                    "basket_other": "{{ count }} $t(item)s"
+                                }"#,
+                            ),
+                        ),
+                    ),
+                ]),
+            },
+        };
+
+        let parsed = parse_locales_with_files(&files, cfg).unwrap();
+        assert!(
+            parsed.diag.errors().is_empty(),
+            "{:?}",
+            parsed.diag.errors()
+        );
     }
 }
