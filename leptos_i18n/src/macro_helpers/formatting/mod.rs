@@ -70,8 +70,18 @@ fn get_currency_formatter<L: Locale>(
 ) -> &'static CurrencyFormatter<DecimalFormatter> {
     use data_provider::IcuDataProvider;
 
+    let locale = locale.as_icu_locale();
+    if let Some(formatter) = inner::FORMATTERS.with_read(|formatters| {
+        formatters
+            .currency
+            .get(locale)
+            .and_then(|map| map.get(&(width, currency_code)))
+            .copied()
+    }) {
+        return formatter;
+    }
+
     inner::FORMATTERS.with_mut(|formatters| {
-        let locale = locale.as_icu_locale();
         let currency_formatters = formatters.currency.entry(locale).or_default();
         let currency_formatter = currency_formatters
             .entry((width, currency_code))
@@ -98,8 +108,18 @@ fn get_num_formatter<L: Locale>(
 ) -> &'static DecimalFormatter {
     use data_provider::IcuDataProvider;
 
+    let locale = locale.as_icu_locale();
+    if let Some(formatter) = inner::FORMATTERS.with_read(|formatters| {
+        formatters
+            .num
+            .get(locale)
+            .and_then(|map| map.get(&grouping_strategy))
+            .copied()
+    }) {
+        return formatter;
+    }
+
     inner::FORMATTERS.with_mut(|formatters| {
-        let locale = locale.as_icu_locale();
         let num_formatters = formatters.num.entry(locale).or_default();
         let num_formatter = num_formatters.entry(grouping_strategy).or_insert_with(|| {
             let formatter = formatters
@@ -121,8 +141,18 @@ fn get_date_formatter<L: Locale>(
 ) -> &'static DateTimeFormatter<fieldsets::YMD> {
     use data_provider::IcuDataProvider;
 
+    let locale = locale.as_icu_locale();
+    if let Some(formatter) = inner::FORMATTERS.with_read(|formatters| {
+        formatters
+            .date
+            .get(locale)
+            .and_then(|map| map.get(&(length, alignment, year_style)))
+            .copied()
+    }) {
+        return formatter;
+    }
+
     inner::FORMATTERS.with_mut(|formatters| {
-        let locale = locale.as_icu_locale();
         let date_formatters = formatters.date.entry(locale).or_default();
         let date_formatter = date_formatters
             .entry((length, alignment, year_style))
@@ -146,8 +176,18 @@ fn get_time_formatter<L: Locale>(
 ) -> &'static NoCalendarFormatter<fieldsets::T> {
     use data_provider::IcuDataProvider;
 
+    let locale = locale.as_icu_locale();
+    if let Some(formatter) = inner::FORMATTERS.with_read(|formatters| {
+        formatters
+            .time
+            .get(locale)
+            .and_then(|map| map.get(&(length, alignment, time_precision)))
+            .copied()
+    }) {
+        return formatter;
+    }
+
     inner::FORMATTERS.with_mut(|formatters| {
-        let locale = locale.as_icu_locale();
         let time_formatters = formatters.time.entry(locale).or_default();
         let time_formatter = time_formatters
             .entry((length, alignment, time_precision))
@@ -172,8 +212,18 @@ fn get_datetime_formatter<L: Locale>(
 ) -> &'static DateTimeFormatter<fieldsets::YMDT> {
     use data_provider::IcuDataProvider;
 
+    let locale = locale.as_icu_locale();
+    if let Some(formatter) = inner::FORMATTERS.with_read(|formatters| {
+        formatters
+            .datetime
+            .get(locale)
+            .and_then(|map| map.get(&(length, alignment, time_precision, year_style)))
+            .copied()
+    }) {
+        return formatter;
+    }
+
     inner::FORMATTERS.with_mut(|formatters| {
-        let locale = locale.as_icu_locale();
         let datetime_formatters = formatters.datetime.entry(locale).or_default();
         let datetime_formatter = datetime_formatters
             .entry((length, alignment, time_precision, year_style))
@@ -200,8 +250,18 @@ fn get_list_formatter<L: Locale>(
     list_type: list::ListType,
     length: ListLength,
 ) -> &'static ListFormatter {
+    let locale = locale.as_icu_locale();
+    if let Some(formatter) = inner::FORMATTERS.with_read(|formatters| {
+        formatters
+            .list
+            .get(locale)
+            .and_then(|map| map.get(&(list_type, length)))
+            .copied()
+    }) {
+        return formatter;
+    }
+
     inner::FORMATTERS.with_mut(|formatters| {
-        let locale = locale.as_icu_locale();
         let list_formatters = formatters.list.entry(locale).or_default();
         let list_formatter = list_formatters
             .entry((list_type, length))
@@ -221,8 +281,18 @@ pub fn get_plural_rules<L: Locale>(
 ) -> &'static PluralRules {
     use data_provider::IcuDataProvider;
 
+    let locale = locale.as_icu_locale();
+    if let Some(plural_rules) = inner::FORMATTERS.with_read(|formatters| {
+        formatters
+            .plural_rule
+            .get(locale)
+            .and_then(|map| map.get(&plural_rule_type))
+            .copied()
+    }) {
+        return plural_rules;
+    }
+
     inner::FORMATTERS.with_mut(|formatters| {
-        let locale = locale.as_icu_locale();
         let plural_rules = formatters.plural_rule.entry(locale).or_default();
         let plural_rules = plural_rules.entry(plural_rule_type).or_insert_with(|| {
             let plural_rules = formatters
@@ -270,6 +340,15 @@ pub(crate) mod inner {
     impl<T> StaticLock<T> {
         pub const fn new() -> Self {
             StaticLock(OnceLock::new())
+        }
+
+        pub fn with_read<U>(&self, f: impl FnOnce(&T) -> U) -> U
+        where
+            T: Default,
+        {
+            let mutex = self.0.get_or_init(Default::default);
+            let guard = mutex.read().unwrap_or_else(PoisonError::into_inner);
+            f(&guard)
         }
 
         pub fn with_mut<U>(&self, f: impl FnOnce(&mut T) -> U) -> U
@@ -366,6 +445,30 @@ pub(crate) mod inner {
 
             CACHE.with_mut(|cache| cache.insert("de", 2));
             assert_eq!(CACHE.with_mut(|cache| cache.get("de").copied()), Some(2));
+            assert_eq!(CACHE.with_read(|cache| cache.get("de").copied()), Some(2));
+        }
+
+        #[test]
+        fn with_read_allows_concurrent_readers() {
+            use std::sync::{Arc, Barrier};
+
+            static CACHE: StaticLock<HashMap<&'static str, usize>> = StaticLock::new();
+            CACHE.with_mut(|cache| cache.insert("en", 42));
+
+            let barrier = Arc::new(Barrier::new(2));
+            std::thread::scope(|s| {
+                for _ in 0..2 {
+                    let barrier = Arc::clone(&barrier);
+                    s.spawn(move || {
+                        CACHE.with_read(|cache| {
+                            // Both threads must hold the shared read lock simultaneously
+                            // to pass the barrier; an exclusive lock would deadlock here.
+                            barrier.wait();
+                            assert_eq!(cache.get("en").copied(), Some(42));
+                        });
+                    });
+                }
+            });
         }
     }
 }
