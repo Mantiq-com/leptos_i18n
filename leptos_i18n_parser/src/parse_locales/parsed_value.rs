@@ -427,16 +427,42 @@ impl ParsedValue {
         Some(Ok(ParsedValue::Bloc(vec![before, this, after])))
     }
 
-    fn find_dummy_var(value: &str, dummies: &mut Vec<Dummy>) -> Option<()> {
-        let (before, rest) = value.split_once("{{")?;
-        let (ident, after) = rest.split_once("}}")?;
+    fn find_variable_parts(value: &str) -> Option<(&str, Key, Option<&str>, &str)> {
+        let mut search_start = 0;
 
-        let ident = if let Some((ident, _)) = ident.split_once(',') {
-            ident.trim()
-        } else {
-            ident.trim()
-        };
-        let key = Key::new(&format!("var_{ident}"))?;
+        while let Some(rel_open) = value[search_start..].find("{{") {
+            let open_idx = search_start + rel_open;
+            let rest = &value[open_idx + 2..];
+            let rel_close = rest.find("}}")?;
+            let close_idx = open_idx + 2 + rel_close;
+            let inner = &rest[..rel_close];
+            let trimmed = inner.trim();
+
+            let (ident, formatter) = match trimmed.split_once(',') {
+                Some((ident, s)) => (ident.trim(), Some(s)),
+                None => (trimmed, None),
+            };
+
+            if let Some(key) = Key::new(&format!("var_{ident}")) {
+                let before = &value[..open_idx];
+                let after = &value[close_idx + 2..];
+                return Some((before, key, formatter, after));
+            }
+
+            // If another `{{` appeared before `}}`, retry from there so an unclosed
+            // `{{` does not swallow a valid variable after it.
+            if let Some(inner_open) = inner.find("{{") {
+                search_start = open_idx + 2 + inner_open;
+            } else {
+                search_start = close_idx + 2;
+            }
+        }
+
+        None
+    }
+
+    fn find_dummy_var(value: &str, dummies: &mut Vec<Dummy>) -> Option<()> {
+        let (before, key, _, after) = Self::find_variable_parts(value)?;
 
         dummies.push(Dummy::Variable(key));
 
@@ -450,24 +476,12 @@ impl ParsedValue {
         value: &'a str,
         ctx: &ParseContext,
     ) -> Option<Result<(&'a str, Self, &'a str)>> {
-        let (before, rest) = value.split_once("{{")?;
-        let (ident, after) = rest.split_once("}}")?;
+        let (before, key, formatter, after) = Self::find_variable_parts(value)?;
+        let bounds = formatter
+            .map(|s| Self::parse_formatter(ctx, s))
+            .unwrap_or(VarBounds::None);
 
-        let ident = ident.trim();
-
-        let this = if let Some((ident, s)) = ident.split_once(',') {
-            let bounds = Self::parse_formatter(ctx, s);
-            let key = Key::new(&format!("var_{}", ident.trim()))?;
-            ParsedValue::Variable { key, bounds }
-        } else {
-            let key = Key::new(&format!("var_{ident}"))?;
-            ParsedValue::Variable {
-                key,
-                bounds: VarBounds::None,
-            }
-        };
-
-        Some(Ok((before, this, after)))
+        Some(Ok((before, ParsedValue::Variable { key, bounds }, after)))
     }
 
     fn find_variable(ctx: &ParseContext, value: &str) -> Option<Result<Self>> {
@@ -509,17 +523,23 @@ impl ParsedValue {
             let (before, tag_content, after, skip, self_closing) =
                 Self::find_opening_tag(&value[skip_sum..])?;
 
-            let (key, attrs) = match tag_content.split_once(' ') {
-                Some((key, attrs)) => (key, attrs.trim_start()),
-                None if tag_content.is_empty() => return None,
-                None => (tag_content, ""),
-            };
-
             // Calculate the absolute position of where this tag ends
             let tag_end = skip_sum + skip;
 
+            let (key, attrs) = match tag_content.split_once(char::is_whitespace) {
+                Some((key, attrs)) => (key, attrs.trim_start()),
+                None if tag_content.is_empty() => {
+                    skip_sum = tag_end;
+                    continue;
+                }
+                None => (tag_content, ""),
+            };
+
             if self_closing {
-                let key_ident = Key::new(&format!("comp_{key}"))?;
+                let Some(key_ident) = Key::new(&format!("comp_{key}")) else {
+                    skip_sum = tag_end;
+                    continue;
+                };
                 // before includes everything from start up to the opening '<'
                 let abs_before = &value[..skip_sum + before.len()];
                 let before = if abs_before.is_empty() {
@@ -559,16 +579,29 @@ impl ParsedValue {
             Some(Literal::Unsigned(n))
         } else if let Ok(n) = num.parse() {
             Some(Literal::Signed(n))
-        } else if let Ok(n) = num.parse() {
+        } else if let Ok(n) = num.parse::<f64>()
+            && n.is_finite()
+        {
             Some(Literal::Float(n))
         } else {
             None
         }
     }
 
-    fn parse_attribute_num() -> impl FnMut(char) -> bool {
-        let mut first = true;
-        move |c| char::is_ascii_digit(&c) || (c == '.' && mem::replace(&mut first, false))
+    fn starts_with_num(s: &str) -> bool {
+        let s = s.strip_prefix('-').unwrap_or(s);
+        s.starts_with(|c: char| c.is_ascii_digit() || c == '.')
+    }
+
+    fn strip_bool_literal(s: &str) -> Option<(bool, &str)> {
+        for (lit, val) in [("true", true), ("false", false)] {
+            if let Some(rest) = s.strip_prefix(lit)
+                && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+            {
+                return Some((val, rest));
+            }
+        }
+        None
     }
 
     fn parse_attribute_str(s: &str) -> Option<(&str, &str)> {
@@ -590,7 +623,7 @@ impl ParsedValue {
     }
 
     fn validate_key<'a>(ctx: &ParseContext, key: &'a str) -> Result<&'a str> {
-        if key.chars().all(|c| c.is_alphabetic() || c == '_') {
+        if !key.is_empty() && key.chars().all(|c| c.is_alphabetic() || c == '_') {
             Ok(key)
         } else {
             Err(Error::InvalidAttributeName {
@@ -627,10 +660,8 @@ impl ParsedValue {
                 continue;
             };
             let rest = rest.trim_start();
-            let (value, rest) = if let Some(rest) = rest.strip_prefix("true ") {
-                (AttributeValue::Literal(Literal::Bool(true)), rest)
-            } else if let Some(rest) = rest.strip_prefix("false ") {
-                (AttributeValue::Literal(Literal::Bool(false)), rest)
+            let (value, rest) = if let Some((val, rest)) = Self::strip_bool_literal(rest) {
+                (AttributeValue::Literal(Literal::Bool(val)), rest)
             } else if let Some(new_rest) = rest.strip_prefix('"') {
                 let Some((value, new_rest)) = Self::parse_attribute_str(new_rest) else {
                     return Err(Error::InvalidAttribute {
@@ -645,7 +676,7 @@ impl ParsedValue {
                     AttributeValue::Literal(Literal::String(value.to_string(), usize::MAX)),
                     new_rest,
                 )
-            } else if rest.starts_with(Self::parse_attribute_num()) {
+            } else if Self::starts_with_num(rest) {
                 let (num, rest) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
                 let Some(n) = Self::parse_num(num) else {
                     return Err(Error::InvalidAttribute {
@@ -734,17 +765,36 @@ impl ParsedValue {
         Some(Ok(ParsedValue::Bloc(values)))
     }
 
+    /// Find the next `<...>` tag bounds, ignoring `<` and `>` inside quoted attribute
+    /// strings and restarting on an unquoted `<` so literal `<` text before a tag is skipped.
+    fn find_tag_bounds(value: &str) -> Option<(usize, usize)> {
+        let mut open = value.find('<')?;
+        let mut pos = open + 1;
+        while let Some(offset) = value[pos..].find(['<', '>', '"']) {
+            let i = pos + offset;
+            pos = i + 1;
+            match value.as_bytes()[i] {
+                b'<' => open = i,
+                b'>' => return Some((open, i)),
+                _ => {
+                    // An unclosed string must reach the attribute parser for its diagnostic.
+                    if let Some((_, rest)) = Self::parse_attribute_str(&value[pos..]) {
+                        pos = value.len() - rest.len();
+                    }
+                }
+            }
+        }
+        None
+    }
+
     fn find_closing_tag<'a>(value: &'a str, key: &str) -> Option<(Key, &'a str, &'a str)> {
         let key_ident = Key::new(&format!("comp_{key}"))?;
         let mut depth = 0usize;
         let mut search_start = 0;
 
-        while let Some(rel_open) = value[search_start..].find('<') {
+        while let Some((rel_open, rel_close)) = Self::find_tag_bounds(&value[search_start..]) {
             let open_idx = search_start + rel_open;
-            let Some(rel_close) = value[open_idx..].find('>') else {
-                break;
-            };
-            let close_idx = open_idx + rel_close;
+            let close_idx = search_start + rel_close;
 
             let tag_content = value[open_idx + 1..close_idx].trim();
             search_start = close_idx + 1;
@@ -765,12 +815,12 @@ impl ParsedValue {
                     depth -= 1;
                 }
             } else {
-                // the tag name is everything up to the first space, the rest is attributes.
+                // the tag name is everything up to the first whitespace, the rest is attributes.
                 // Splitting the same way `find_valid_component` does, so a nested opening tag
                 // carrying attributes is still counted and doesn't make us take its closing
                 // tag for ours.
                 let tag_name = tag_content
-                    .split_once(' ')
+                    .split_once(char::is_whitespace)
                     .map_or(tag_content, |(name, _)| name);
                 if tag_name == key {
                     depth += 1;
@@ -782,8 +832,7 @@ impl ParsedValue {
     }
 
     fn find_opening_tag(value: &str) -> Option<(&str, &str, &str, usize, bool)> {
-        let open_idx = value.find('<')?;
-        let close_idx = value[open_idx..].find('>')? + open_idx;
+        let (open_idx, close_idx) = Self::find_tag_bounds(value)?;
 
         let before = &value[..open_idx];
         let tag_content = &value[open_idx + 1..close_idx];
@@ -2145,6 +2194,104 @@ mod tests {
                 "\"} \\".to_string(),
                 usize::MAX
             )))
+        );
+    }
+
+    #[test]
+    fn parse_component_attributes_trailing_bool_negative_num_and_empty_name() {
+        let value = reduced_parsed_value("<a offset=-5 delta=-1.5 disabled=true>hi</a>");
+        assert_eq!(
+            value,
+            ParsedValue::Component {
+                key: new_key("comp_a"),
+                inner: Some(Box::new(ParsedValue::Literal(Literal::String(
+                    "hi".to_string(),
+                    usize::MAX
+                )))),
+                attributes: Attributes(vec![
+                    Attribute {
+                        key: "offset".to_string(),
+                        value: Some(AttributeValue::Literal(Literal::Signed(-5))),
+                    },
+                    Attribute {
+                        key: "delta".to_string(),
+                        value: Some(AttributeValue::Literal(Literal::Float(-1.5))),
+                    },
+                    Attribute {
+                        key: "disabled".to_string(),
+                        value: Some(AttributeValue::Literal(Literal::Bool(true))),
+                    },
+                ]),
+            }
+        );
+
+        assert!(matches!(
+            try_new_parsed_value("<a =1>hi</a>").map_err(|e| e.into_inner()),
+            Err(Error::InvalidAttributeName { .. })
+        ));
+    }
+
+    #[test]
+    fn unterminated_attribute_string_is_an_error() {
+        assert!(matches!(
+            try_new_parsed_value(r#"<a title="broken>hi</a>"#).map_err(|e| e.into_inner()),
+            Err(Error::InvalidAttribute { .. })
+        ));
+    }
+
+    #[test]
+    fn parse_tags_and_variables_around_literal_brackets_and_quotes() {
+        // Quoted `>` inside attribute and literal `<` inside body.
+        let value = reduced_parsed_value("<a title=\"1 > 0\">a < b</a>");
+        assert_eq!(
+            value,
+            ParsedValue::Component {
+                key: new_key("comp_a"),
+                inner: Some(Box::new(ParsedValue::Literal(Literal::String(
+                    "a < b".to_string(),
+                    usize::MAX
+                )))),
+                attributes: Attributes(vec![Attribute {
+                    key: "title".to_string(),
+                    value: Some(AttributeValue::Literal(Literal::String(
+                        "1 > 0".to_string(),
+                        usize::MAX
+                    ))),
+                }]),
+            }
+        );
+
+        // Empty `<>`, invalid self-closing tag `<a+b/>`, and literal `<` before a valid tag.
+        let value = reduced_parsed_value("<> <a+b/> x < y <b>ok</b>");
+        assert_eq!(
+            value,
+            ParsedValue::Bloc(vec![
+                ParsedValue::Literal(Literal::String("<> <a+b/> x < y ".to_string(), usize::MAX)),
+                ParsedValue::Component {
+                    key: new_key("comp_b"),
+                    inner: Some(Box::new(ParsedValue::Literal(Literal::String(
+                        "ok".to_string(),
+                        usize::MAX
+                    )))),
+                    attributes: Attributes::default(),
+                },
+            ])
+        );
+
+        // Invalid `{{ a+b, unknown_fmt }}` must not emit a formatter diagnostic or block `{{ name }}`.
+        let value = reduced_parsed_value("{{ a+b, unknown_fmt }} {{ name }}");
+        assert_eq!(
+            value,
+            ParsedValue::Bloc(vec![
+                ParsedValue::Literal(Literal::String(
+                    "{{ a+b, unknown_fmt }} ".to_string(),
+                    usize::MAX
+                )),
+                ParsedValue::Variable {
+                    key: new_key("var_name"),
+                    bounds: VarBounds::None,
+                },
+            ])
         );
     }
 }
