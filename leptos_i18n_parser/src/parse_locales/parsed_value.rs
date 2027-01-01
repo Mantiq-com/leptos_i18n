@@ -339,10 +339,23 @@ impl ParsedValue {
         ctx: &ParseContext,
     ) -> Result<(BTreeMap<String, ParsedValue>, &'a str)> {
         let mut depth = 0usize;
-        let mut index = 0usize;
+        let mut end_index = None;
+        let mut in_string = false;
+        let mut escaped = false;
 
         for (i, c) in s.char_indices() {
+            if in_string {
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == '"' {
+                    in_string = false;
+                }
+                continue;
+            }
             match c {
+                '"' => in_string = true,
                 '{' => depth += 1,
                 '}' => {
                     depth = match depth.checked_sub(1) {
@@ -356,13 +369,21 @@ impl ParsedValue {
                         }
                     };
                     if depth == 0 {
-                        index = i;
+                        end_index = Some(i);
                         break;
                     }
                 }
                 _ => {}
             }
         }
+
+        let Some(index) = end_index else {
+            return Err(Error::UnexpectedToken {
+                loc: ctx.into(),
+                message: "malformed foreign key".to_string(),
+            }
+            .into());
+        };
 
         let (before, after) = s.split_at(index + '}'.len_utf8());
 
@@ -1771,6 +1792,10 @@ mod tests {
     use super::*;
 
     fn new_parsed_value(value: &str) -> ParsedValue {
+        try_new_parsed_value(value).unwrap()
+    }
+
+    fn try_new_parsed_value(value: &str) -> Result<ParsedValue> {
         let key_path = KeyPath::new(None);
         let locale = new_key("locale_key");
         let foreign_keys_paths = ForeignKeysPaths::new();
@@ -1788,14 +1813,14 @@ mod tests {
             parse_fns: ParsedValue::DEFAULT_FNS,
         };
 
-        let p = ParsedValue::new(&ctx, value).unwrap();
+        let p = ParsedValue::new(&ctx, value)?;
         if let Some(err) = diag.errors().first() {
             panic!("{err}");
         }
         if let Some(warning) = diag.warnings().first() {
             panic!("{warning}");
         }
-        p
+        Ok(p)
     }
 
     fn new_key(key: &str) -> Key {
@@ -2028,5 +2053,49 @@ mod tests {
                 ParsedValue::Literal(Literal::String("not closing p".to_string(), usize::MAX))
             ])
         )
+    }
+
+    #[test]
+    fn parse_malformed_foreign_key_args_returns_error_without_panic() {
+        assert!(matches!(
+            try_new_parsed_value("$t(foo,").map_err(|e| e.into_inner()),
+            Err(Error::UnexpectedToken { .. })
+        ));
+        assert!(matches!(
+            try_new_parsed_value("$t(foo,é)").map_err(|e| e.into_inner()),
+            Err(Error::UnexpectedToken { .. })
+        ));
+        assert!(matches!(
+            try_new_parsed_value("$t(foo, {\"a\": \"unterminated)").map_err(|e| e.into_inner()),
+            Err(Error::UnexpectedToken { .. })
+        ));
+    }
+
+    #[test]
+    fn parse_foreign_key_args_with_braces_in_json_strings() {
+        let value = new_parsed_value(r#"$t(foo, {"a": "}", "b": "\"} \\"})"#);
+        let ParsedValue::Bloc(items) = value else {
+            panic!("expected Bloc, got {value:?}");
+        };
+        let Some(ParsedValue::ForeignKey(fk)) = items.get(1) else {
+            panic!("expected ForeignKey, got {items:?}");
+        };
+        let ForeignKey::NotSet(_, args) = &*fk.borrow() else {
+            panic!("expected NotSet foreign key");
+        };
+        assert_eq!(
+            args.get("var_a"),
+            Some(&ParsedValue::Literal(Literal::String(
+                "}".to_string(),
+                usize::MAX
+            )))
+        );
+        assert_eq!(
+            args.get("var_b"),
+            Some(&ParsedValue::Literal(Literal::String(
+                "\"} \\".to_string(),
+                usize::MAX
+            )))
+        );
     }
 }
