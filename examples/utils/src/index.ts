@@ -342,8 +342,8 @@ function string_plural_match(plural: string, plural_count: number): boolean {
       }
 
       if (
-        (plural_count >= min && included && plural_count <= max) ||
-        (!included && plural_count < max)
+        plural_count >= min &&
+        ((included && plural_count <= max) || (!included && plural_count < max))
       ) {
         return true;
       }
