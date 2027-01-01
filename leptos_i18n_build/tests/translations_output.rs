@@ -33,6 +33,27 @@ fn parse_fixtures(files: &Files) -> TranslationsInfos {
     TranslationsInfos::parse_with_files_as_string(cfg, &files).unwrap()
 }
 
+#[test]
+fn write_to_dir_flushes_valid_json_files() {
+    let infos = parse_fixtures(&[("en", r#"{ "hi": "Hello" }"#)]);
+    let dir = tmp_dir("write_to_dir_flushes_valid_json_files");
+    infos.get_translations().write_to_dir(&dir).unwrap();
+    let written = std::fs::read_to_string(dir.join("en.json")).unwrap();
+    let parsed: Vec<String> = serde_json::from_str(&written).unwrap();
+    assert_eq!(parsed, vec!["Hello"]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn write_to_dir_reports_a_failed_final_flush() {
+    let infos = parse_fixtures(&[("en", r#"{ "hi": "Hello" }"#)]);
+    let dir = tmp_dir("write_to_dir_reports_a_failed_final_flush");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::os::unix::fs::symlink("/dev/full", dir.join("en.json")).unwrap();
+    let err = infos.get_translations().write_to_dir(&dir).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::StorageFull);
+}
+
 /// The files written by `write_to_dir` are fetched and decoded as JSON by the
 /// `dynamic_load` client, so locale files that are valid JSON have to round
 /// trip into files that are valid JSON too.

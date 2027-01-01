@@ -8,7 +8,7 @@ pub use leptos_i18n_parser::parse_locales::files::{LocaleFiles, TranslationFiles
 pub use leptos_i18n_parser::parse_locales::options::{Config, FileFormat, ParseOptions, parser};
 
 use icu_locale::LocaleFallbacker;
-use icu_provider::{DataError, DataMarkerInfo};
+use icu_provider::{DataError, DataLocale, DataMarkerInfo};
 use icu_provider_export::{
     DataLocaleFamily, DeduplicationStrategy, ExportDriver, ExportMetadata,
     baked_exporter::{self, BakedExporter},
@@ -159,10 +159,16 @@ impl TranslationsInfos {
         }
     }
 
-    /// Return an iterator containing each locales in the form of `LanguageIdentifier`.
+    /// Return a data locale family for each configured locale.
     pub fn get_locales_langids(&self) -> impl Iterator<Item = DataLocaleFamily> + '_ {
-        self.get_locales()
-            .map(|locale| locale.parse::<DataLocaleFamily>().unwrap())
+        self.get_locales().map(|locale| {
+            if let Ok(family) = locale.parse::<DataLocaleFamily>() {
+                return family;
+            }
+            let locale = icu_locale::Locale::try_from_str(&locale)
+                .expect("parsed locale should be a valid BCP-47 identifier");
+            DataLocaleFamily::with_descendants(DataLocale::from(locale))
+        })
     }
 
     fn get_icu_keys_inner(&self, used_icu_keys: &mut HashSet<FormatterOptions>) {
@@ -288,7 +294,8 @@ impl TranslationsInfos {
 
         #[cfg(feature = "pretty_print")]
         let ts = {
-            let as_file = syn::parse_quote!(#ts);
+            let as_file = syn::parse2::<syn::File>(ts)
+                .map_err(leptos_i18n_parser::parse_locales::error::Error::custom)?;
             prettyplease::unparse(&as_file)
         };
 
@@ -309,7 +316,9 @@ impl TranslationsInfos {
         let warnings = self.parsed_locales.diag.warnings();
 
         for warning in warnings.iter() {
-            println!("cargo::warning={warning}");
+            for line in diagnostic_lines(&warning.to_string()) {
+                println!("cargo::warning={line}");
+            }
         }
     }
 
@@ -318,7 +327,9 @@ impl TranslationsInfos {
         let errors = self.parsed_locales.diag.errors();
 
         for error in errors.iter() {
-            println!("cargo::error={error}");
+            for line in diagnostic_lines(&error.to_string()) {
+                println!("cargo::error={line}");
+            }
         }
     }
 
@@ -327,6 +338,10 @@ impl TranslationsInfos {
         self.emit_warnings();
         self.emit_errors();
     }
+}
+
+fn diagnostic_lines(message: &str) -> impl Iterator<Item = &str> {
+    message.lines().chain(message.is_empty().then_some(""))
 }
 
 /// Describe if the translations have been declared in namespaces or as is.
@@ -489,7 +504,8 @@ impl<'a> LocaleTranslations<'a> {
         let mut file = File::create(&*path)?;
         path.pop();
         let mut f = BufWriter::new(&mut file);
-        write!(f, "{}", self.translations_formatter())
+        write!(f, "{}", self.translations_formatter())?;
+        f.flush()
     }
 }
 
@@ -597,6 +613,53 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<Vec<String>>(&rendered).unwrap(),
             strings
+        );
+    }
+
+    #[test]
+    fn empty_diagnostics_still_emit_a_cargo_directive() {
+        assert_eq!(diagnostic_lines("").count(), 1);
+        assert_eq!(diagnostic_lines("first\r\nsecond\n").count(), 2);
+    }
+
+    #[test]
+    fn get_locales_langids_accepts_extended_bcp47_locales() {
+        use std::borrow::Cow;
+
+        let cfg = Config::new("en")
+            .unwrap()
+            .add_locale("fr-FR-u-ca-buddhist")
+            .unwrap();
+        let files = TranslationFiles::Locales {
+            locales: LocaleFiles {
+                files: HashMap::from([
+                    ("en", (None, Cow::Borrowed(r#"{ "hi": "Hi" }"#))),
+                    (
+                        "fr-FR-u-ca-buddhist",
+                        (None, Cow::Borrowed(r#"{ "hi": "Salut" }"#)),
+                    ),
+                ]),
+            },
+        };
+        let infos = TranslationsInfos::parse_with_files_as_string(cfg, &files).unwrap();
+        let families: Vec<DataLocaleFamily> = infos.get_locales_langids().collect();
+        assert_eq!(families.len(), 2);
+        assert_eq!(families[0], "en".parse::<DataLocaleFamily>().unwrap());
+        assert_eq!(families[1], "fr-FR".parse::<DataLocaleFamily>().unwrap());
+    }
+
+    #[test]
+    fn und_keeps_its_data_locale_family() {
+        let cfg = Config::new("und").unwrap();
+        let files = TranslationFiles::Locales {
+            locales: LocaleFiles {
+                files: HashMap::from([("und", (None, std::borrow::Cow::Borrowed("{}")))]),
+            },
+        };
+        let infos = TranslationsInfos::parse_with_files_as_string(cfg, &files).unwrap();
+        assert_eq!(
+            infos.get_locales_langids().next(),
+            Some("und".parse::<DataLocaleFamily>().unwrap())
         );
     }
 }
