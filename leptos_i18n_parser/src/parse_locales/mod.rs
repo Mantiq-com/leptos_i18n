@@ -748,4 +748,45 @@ mod tests {
             Some(ParsedValue::Literal(Literal::String(s, _))) if s == "1 item"
         ));
     }
+
+    #[test]
+    fn interpolation_keys_iter_keys_includes_self_closing_components() {
+        use super::files::LocaleFiles;
+        use super::locale::LocaleValue;
+        use std::borrow::Cow;
+
+        let cfg = Config::new("en").unwrap();
+        let files = TranslationFiles::Locales {
+            locales: LocaleFiles {
+                files: HashMap::from([(
+                    "en",
+                    (
+                        None,
+                        Cow::Borrowed(r#"{ "msg": "<wrap><icon /> {{ name }}</wrap><icon />" }"#),
+                    ),
+                )]),
+            },
+        };
+
+        let parsed = parse_locales_with_files(&files, cfg).unwrap();
+        assert!(
+            parsed.diag.errors().is_empty(),
+            "{:?}",
+            parsed.diag.errors()
+        );
+        let BuildersKeys::Locales { keys, .. } = parsed.builder_keys else {
+            panic!("expected Locales");
+        };
+        let Some(LocaleValue::Value {
+            value: super::locale::InterpolOrLit::Interpol(interp),
+            ..
+        }) = keys.0.get(&Key::new("msg").unwrap())
+        else {
+            panic!("expected Interpol for msg");
+        };
+        let all_keys: Vec<_> = interp.iter_keys().cloned().collect();
+        assert!(all_keys.contains(&Key::new("comp_wrap").unwrap()));
+        assert!(all_keys.contains(&Key::new("comp_icon").unwrap()));
+        assert!(all_keys.contains(&Key::new("var_name").unwrap()));
+    }
 }

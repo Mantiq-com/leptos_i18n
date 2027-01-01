@@ -349,7 +349,10 @@ impl InterpolationKeys {
     }
 
     pub fn iter_keys(&self) -> impl Iterator<Item = &Key> {
-        self.components.iter().chain(self.variables.keys())
+        self.components
+            .iter()
+            .chain(self.components_self_closed.iter())
+            .chain(self.variables.keys())
     }
 
     pub fn iter_vars(&self) -> impl Iterator<Item = (Key, &VarInfo)> {
