@@ -41,14 +41,14 @@ pub fn t_format_inner(
         formatter,
     } = input;
 
-    let locale_ident = syn::Ident::new("_locale", Span::call_site());
-    let value_ident = syn::Ident::new("_value", Span::call_site());
-    let ctx = syn::Ident::new("_ctx", Span::call_site());
+    let locale_ident = syn::Ident::new("_locale", Span::mixed_site());
+    let value_ident = syn::Ident::new("_value", Span::mixed_site());
+    let ctx = syn::Ident::new("_ctx", Span::mixed_site());
 
     let get_locale = input_type.get_locale(&ctx);
     let to_output = output_type.to_output(formatter, &value_ident, &locale_ident);
 
-    let ts = output_type.wrapp(get_locale, to_output, &locale_ident);
+    let ts = output_type.wrapp(get_locale, to_output, &locale_ident, &value_ident);
 
     quote! {{
         use leptos_i18n as l_i18n_crate;
@@ -94,11 +94,13 @@ impl OutputType {
         get_locale: TokenStream,
         to_output: TokenStream,
         locale_ident: &syn::Ident,
+        value_ident: &syn::Ident,
     ) -> TokenStream {
         match self {
             OutputType::View => quote! {
                 move || {
                     let #locale_ident = #get_locale;
+                    let #value_ident = core::clone::Clone::clone(&#value_ident);
                     #to_output
                 }
             },

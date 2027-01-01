@@ -75,3 +75,12 @@ fn number_formatting() {
     let fr = td_format!(Locale::fr, num, formatter: number);
     assert_eq_rendered!(fr, "2\u{202f}000,5");
 }
+
+#[test]
+fn non_copy_clone_closure_in_t_format() {
+    let items = vec!["A".to_owned(), "B".to_owned(), "C".to_owned()];
+    let list = move || items.clone();
+
+    let en = td_format!(Locale::en, list, formatter: list);
+    assert_eq_rendered!(en, "A, B, C");
+}
