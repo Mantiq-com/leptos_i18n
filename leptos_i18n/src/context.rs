@@ -182,16 +182,20 @@ fn init_context_inner<L: Locale>(
     set_lang_cookie: WriteSignal<Option<L>>,
     initial_locale: Memo<L>,
 ) -> I18nContext<L> {
+    let init_val = initial_locale.get_untracked();
     #[cfg(feature = "unified_contexts")]
-    let locale_signal = {
-        let init_loc = AnyLocale(initial_locale.get_untracked().as_str());
-        RwSignal::new(init_loc)
-    };
+    let locale_signal = RwSignal::new(AnyLocale(init_val.as_str()));
     #[cfg(not(feature = "unified_contexts"))]
-    let locale_signal = RwSignal::new(initial_locale.get_untracked());
+    let locale_signal = RwSignal::new(init_val);
 
-    Effect::new(move |_| {
+    Effect::new(move |prev: Option<()>| {
         let l = initial_locale.get();
+        // Skip the initial subscription run unless `initial_locale` already
+        // changed since construction, so a locale set synchronously during
+        // mount (for example by `<I18nRoute>`) is not overwritten.
+        if prev.is_none() && l == init_val {
+            return;
+        }
         #[cfg(feature = "unified_contexts")]
         locale_signal.set(AnyLocale(l.as_str()));
         #[cfg(not(feature = "unified_contexts"))]
@@ -218,7 +222,7 @@ fn init_context_inner<L: Locale>(
         on_cleanup(move || drop(effect));
     }
     #[cfg(not(feature = "ssr"))]
-    Effect::new_isomorphic(move |_| write_cookie());
+    Effect::new(move |_| write_cookie());
 
     I18nContext::<L> {
         locale_signal,
@@ -342,12 +346,19 @@ fn init_subcontext_with_options<L: Locale>(
         }
     };
 
-    let fetch_locale_memo =
-        fetch_locale::fetch_locale(None, ssr_lang_header_getter.unwrap_or_default());
-
     let parent_locale = I18nContext::<L>::from_context().map(|ctx| ctx.get_locale_untracked());
 
-    let parent_locale = signal_maybe_once_then(parent_locale, fetch_locale_memo);
+    // On SSR `Accept-Language` never changes after the request starts, so a
+    // parent locale is never superseded by `fetch_locale_memo`; skip reading
+    // the request header when a parent context is already present.
+    let parent_locale = match parent_locale {
+        Some(parent_locale) if cfg!(feature = "ssr") => Memo::new(move |_| parent_locale),
+        parent_locale => {
+            let fetch_locale_memo =
+                fetch_locale::fetch_locale(None, ssr_lang_header_getter.unwrap_or_default());
+            signal_maybe_once_then(parent_locale, fetch_locale_memo)
+        }
+    };
 
     let initial_locale_listener = Memo::new(move |prev_locale| {
         let initial_locale = initial_locale.get();
@@ -658,5 +669,50 @@ impl<L: Locale, S: Scope<L>> Fn<(L,)> for I18nContext<L, S> {
     #[inline]
     extern "rust-call" fn call(&self, (locale,): (L,)) -> Self::Output {
         self.set_locale(locale)
+    }
+}
+
+#[cfg(all(test, feature = "ssr"))]
+mod tests {
+    leptos_i18n_macro::declare_locales! {
+        path: crate,
+        default: "en",
+        locales: ["en", "fr", "de"],
+        en: {},
+        fr: {},
+        de: {},
+    }
+
+    use super::*;
+    use i18n::Locale;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    #[test]
+    fn subcontext_with_parent_skips_accept_language_lookup_on_ssr() {
+        Owner::new().with(|| {
+            let parent_opts = I18nContextOptions::default()
+                .enable_cookie(false)
+                .ssr_lang_header_getter(
+                    UseLocalesOptions::default().ssr_lang_header_getter(|| Some("fr".to_owned())),
+                );
+            let parent = init_i18n_context_with_options::<Locale>(parent_opts);
+            I18nContext::provide(parent);
+
+            let header_calls = Arc::new(AtomicUsize::new(0));
+            let sub_lang_opts = UseLocalesOptions::default().ssr_lang_header_getter({
+                let header_calls = Arc::clone(&header_calls);
+                move || {
+                    header_calls.fetch_add(1, Ordering::SeqCst);
+                    Some("de".to_owned())
+                }
+            });
+            let sub =
+                init_i18n_subcontext_with_options::<Locale>(None, None, None, Some(sub_lang_opts));
+            assert_eq!(sub.get_locale_untracked(), Locale::fr);
+            assert_eq!(header_calls.load(Ordering::SeqCst), 0);
+        });
     }
 }
