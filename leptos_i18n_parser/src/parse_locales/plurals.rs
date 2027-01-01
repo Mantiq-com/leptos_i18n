@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     parse_locales::error::Diagnostics,
-    utils::{Key, KeyPath, Loc, UnwrapAt},
+    utils::{Key, KeyPath, Loc},
 };
 
 use super::parsed_value::ParsedValue;
@@ -203,8 +203,13 @@ impl Plurals {
 
         let category = match count_arg {
             ParsedValue::Literal(Literal::Float(count)) => {
-                let count = Decimal::try_from_f64(*count, FloatPrecision::RoundTrip)
-                    .unwrap_at("populate_with_count_arg_1");
+                let Ok(count) = Decimal::try_from_f64(*count, FloatPrecision::RoundTrip) else {
+                    return Err(Error::InvalidCountArg {
+                        loc: loc.into(),
+                        foreign_key: foreign_key.to_owned(),
+                    }
+                    .into());
+                };
                 get_category(self, loc.locale, &count)
             }
             ParsedValue::Literal(Literal::Unsigned(count)) => {

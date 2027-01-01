@@ -345,7 +345,7 @@ impl Display for Error {
             }
             Error::InvalidCountArg { loc, foreign_key } => write!(
                 f,
-                "Invalid arg \"count\" at {loc} to foreign key \"{foreign_key}\": argument \"count\" for plurals or ranges can only be a literal number or a single variable."
+                "Invalid argument \"count\" at {loc} for foreign key \"{foreign_key}\". Use a single variable or a finite number. For a range, the number must match one of its arms."
             ),
             Error::InvalidCountArgType {
                 loc,

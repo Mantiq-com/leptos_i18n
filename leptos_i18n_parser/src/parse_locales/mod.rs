@@ -789,4 +789,45 @@ mod tests {
         assert!(all_keys.contains(&Key::new("comp_icon").unwrap()));
         assert!(all_keys.contains(&Key::new("var_name").unwrap()));
     }
+
+    #[test]
+    fn range_validation_empty_typed_uncovered_fk_and_duplicate_value_field() {
+        use super::files::LocaleFiles;
+        use std::borrow::Cow;
+
+        let parse_en = |json: &'static str| {
+            let cfg = Config::new("en").unwrap();
+            let files = TranslationFiles::Locales {
+                locales: LocaleFiles {
+                    files: HashMap::from([("en", (None, Cow::Borrowed(json)))]),
+                },
+            };
+            parse_locales_with_files(&files, cfg)
+        };
+
+        // Empty typed range `["i32"]` must return an error instead of an empty Ranges node.
+        assert!(parse_en(r#"{ "r": ["i32"] }"#).is_err());
+
+        // Non-trailing fallback expressed as a sequence (`[1, "_"]`) must be flattened and rejected.
+        assert!(parse_en(r#"{ "r": [["a", 1, "_"], ["b", 2]] }"#).is_err());
+        assert!(parse_en(r#"{ "r": [["a", 1, [2, "_"]], ["b", 3]] }"#).is_err());
+
+        // Foreign key count not covered by an integer range must return InvalidCountArg, not panic.
+        let err = parse_en(r#"{ "r": [["zero", 0], ["one", 1]], "u": "$t(r, {\"count\": 5})" }"#)
+            .err()
+            .expect("expected InvalidCountArg")
+            .into_inner();
+        assert!(matches!(err, Error::InvalidCountArg { .. }), "got {err:?}");
+        assert!(err.to_string().contains("match"), "{err}");
+
+        // Duplicate `value` field in a range object should report `"value"`, not `"count"`.
+        let dup_err = parse_en(r#"{ "r": [{"count": 0, "value": "a", "value": "b"}] }"#)
+            .err()
+            .expect("expected duplicate field error")
+            .to_string();
+        assert!(
+            dup_err.contains("duplicate field `value`"),
+            "unexpected error message: {dup_err}"
+        );
+    }
 }

@@ -68,6 +68,10 @@ type DefaultRangeType = i32;
 pub trait RangeNumber: FromStr + PartialOrd + Copy + quote::ToTokens {
     const TYPE: RangeType;
 
+    fn is_valid(self) -> bool {
+        true
+    }
+
     fn range_end_bound(self) -> Option<Bound<Self>>;
 
     fn from_u64(v: u64) -> Option<Self>;
@@ -149,19 +153,30 @@ impl<T: RangeNumber> Range<T> {
         }
     }
 
-    fn flatten(self) -> Self {
+    pub fn flatten(self) -> Self {
         let Range::Multiple(ranges) = self else {
             return self;
         };
-        if ranges.contains(&Range::Fallback) {
-            return Range::Fallback;
+        let mut flat = Vec::with_capacity(ranges.len());
+        for range in ranges {
+            match range.flatten() {
+                Range::Fallback => return Range::Fallback,
+                Range::Multiple(nested) => flat.extend(nested),
+                other => flat.push(other),
+            }
         }
-        Range::Multiple(ranges)
+        if flat.is_empty() {
+            Range::Fallback
+        } else if flat.len() == 1 {
+            flat.pop().unwrap()
+        } else {
+            Range::Multiple(flat)
+        }
     }
 
     pub fn new(s: &str) -> Result<Self> {
         let parse = |s: &str| {
-            s.parse::<T>().map_err(|_| {
+            s.parse::<T>().ok().filter(|v| v.is_valid()).ok_or_else(|| {
                 Box::new(Error::RangeParse {
                     range: s.to_string(),
                     range_type: T::TYPE,
@@ -266,7 +281,25 @@ impl Ranges {
         };
 
         ranges.deserialize_inner(seq, parsed_value_seed)?;
+        if ranges.is_empty() {
+            return Err(serde::de::Error::custom(Error::EmptyRange));
+        }
         Ok(ranges)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        match &self.inner {
+            UntypedRangesInner::I8(ranges) => ranges.is_empty(),
+            UntypedRangesInner::I16(ranges) => ranges.is_empty(),
+            UntypedRangesInner::I32(ranges) => ranges.is_empty(),
+            UntypedRangesInner::I64(ranges) => ranges.is_empty(),
+            UntypedRangesInner::U8(ranges) => ranges.is_empty(),
+            UntypedRangesInner::U16(ranges) => ranges.is_empty(),
+            UntypedRangesInner::U32(ranges) => ranges.is_empty(),
+            UntypedRangesInner::U64(ranges) => ranges.is_empty(),
+            UntypedRangesInner::F32(ranges) => ranges.is_empty(),
+            UntypedRangesInner::F64(ranges) => ranges.is_empty(),
+        }
     }
 
     pub fn from_type(range_type: RangeType) -> Self {
@@ -455,7 +488,11 @@ impl Ranges {
                     return value.populate(args, foreign_key, loc);
                 }
             }
-            unreachable!("plurals validity should already have been checked.");
+            Err(Error::InvalidCountArg {
+                loc: loc.into(),
+                foreign_key: foreign_key.to_owned(),
+            }
+            .into())
         }
 
         fn try_from<T, U: TryFrom<T, Error = TryFromIntError>>(
@@ -476,9 +513,26 @@ impl Ranges {
                 let count = *count;
                 match &self.inner {
                     UntypedRangesInner::F32(v) => {
-                        find_value(v, count as f32, args, foreign_key, loc)
+                        let count = count as f32;
+                        if !count.is_finite() {
+                            return Err(Error::InvalidCountArg {
+                                loc: loc.into(),
+                                foreign_key: foreign_key.to_owned(),
+                            }
+                            .into());
+                        }
+                        find_value(v, count, args, foreign_key, loc)
                     }
-                    UntypedRangesInner::F64(v) => find_value(v, count, args, foreign_key, loc),
+                    UntypedRangesInner::F64(v) => {
+                        if !count.is_finite() {
+                            return Err(Error::InvalidCountArg {
+                                loc: loc.into(),
+                                foreign_key: foreign_key.to_owned(),
+                            }
+                            .into());
+                        }
+                        find_value(v, count, args, foreign_key, loc)
+                    }
                     _ => Err(Error::InvalidCountArgType {
                         loc: loc.into(),
                         foreign_key: foreign_key.to_owned(),
@@ -882,7 +936,7 @@ impl<'de, T: RangeNumber> serde::de::Visitor<'de> for RangeStructSeed<'_, T> {
                 RangeField::Range => {
                     deser_field(&mut range, &mut map, RangeSeed(PhantomData), "count")?
                 }
-                RangeField::Value => deser_field(&mut value, &mut map, self.0, "count")?,
+                RangeField::Value => deser_field(&mut value, &mut map, self.0, "value")?,
             }
         }
 
@@ -1017,18 +1071,13 @@ impl<'de, T: RangeNumber> serde::de::Visitor<'de> for RangeSeed<T> {
         let Some(first) = seq.next_element_seed(self)? else {
             return Ok(Range::Fallback);
         };
-        let mut ranges = vec![];
+        let mut ranges = vec![first];
 
         while let Some(range) = seq.next_element_seed(self)? {
-            ranges.push(range)
+            ranges.push(range);
         }
 
-        if ranges.is_empty() {
-            Ok(first)
-        } else {
-            ranges.push(first);
-            Ok(Range::Multiple(ranges))
-        }
+        Ok(Range::Multiple(ranges).flatten())
     }
 
     fn visit_str<E>(self, s: &str) -> std::result::Result<Self::Value, E>
@@ -1075,6 +1124,10 @@ mod range_number_impl {
                 impl RangeNumber for $num_type {
                     const TYPE: RangeType = RangeType::$range_type;
 
+                    fn is_valid(self) -> bool {
+                        self.is_finite()
+                    }
+
                     fn range_end_bound(self) -> Option<Bound<Self>> {
                         Some(Bound::Excluded(self))
                     }
@@ -1088,7 +1141,8 @@ mod range_number_impl {
                     }
 
                     fn from_f64(v: f64) -> Option<Self> {
-                        Some(v as $num_type)
+                        let v = v as $num_type;
+                        v.is_finite().then_some(v)
                     }
                 }
 
@@ -1206,5 +1260,35 @@ mod tests {
         let range = Range::<i32>::new("5 | 5..8 | 70..=80 | _").unwrap();
 
         assert_eq!(range, Range::Fallback);
+    }
+
+    #[test]
+    fn test_flatten_is_recursive() {
+        let nested_fallback = Range::Multiple(vec![
+            Range::Exact(1i32),
+            Range::Multiple(vec![Range::Exact(2), Range::Fallback]),
+        ]);
+        assert_eq!(nested_fallback.flatten(), Range::Fallback);
+
+        let nested = Range::Multiple(vec![
+            Range::Exact(1i32),
+            Range::Multiple(vec![Range::Exact(2), Range::Exact(3)]),
+        ]);
+        assert_eq!(
+            nested.flatten(),
+            Range::Multiple(vec![Range::Exact(1), Range::Exact(2), Range::Exact(3)])
+        );
+    }
+
+    #[test]
+    fn test_reject_non_finite_float_ranges() {
+        assert!(Range::<f32>::new("NaN").is_err());
+        assert!(Range::<f32>::new("inf").is_err());
+        assert!(Range::<f32>::new("-inf").is_err());
+        assert!(Range::<f32>::new("1e40").is_err());
+        assert!(Range::<f64>::new("0.0..NaN").is_err());
+        assert!(f32::from_f64(1e308).is_none());
+        assert!(f64::from_f64(f64::NAN).is_none());
+        assert_eq!(f32::from_f64(1.5), Some(1.5));
     }
 }
