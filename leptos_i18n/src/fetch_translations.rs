@@ -34,8 +34,15 @@ pub trait TranslationUnit: Sized {
     #[cfg(all(feature = "dynamic_load", feature = "hydrate", not(feature = "ssr")))]
     fn init_translations(values: Vec<Box<str>>) {
         let string_lock = Self::get_strings_lock();
+        if string_lock.get().is_some() {
+            return;
+        }
         let fut = string_lock.get_or_init(async { StringArray::cast(values) });
-        futures::executor::block_on(fut);
+        if futures::FutureExt::now_or_never(std::pin::pin!(fut)).is_none() {
+            leptos::logging::debug_warn!(
+                "leptos_i18n skipped hydrating translations that are already being fetched"
+            );
+        }
     }
 
     #[cfg(all(feature = "dynamic_load", feature = "ssr"))]
@@ -130,6 +137,26 @@ impl<'de> serde::Deserialize<'de> for LocaleServerFnOutputClient {
 #[cfg(all(feature = "dynamic_load", any(feature = "hydrate", feature = "ssr")))]
 const JS_PREFIX: &str = "window.__LEPTOS_I18N_TRANSLATIONS=";
 
+/// Wrap serialized translation JSON in a global assignment safe to place inside
+/// an HTML `<script>` element. Escaping `<`, `>`, U+2028, and U+2029 preserves
+/// valid JSON while preventing `</script>` and `<!--` breakout.
+#[cfg(all(feature = "dynamic_load", any(feature = "hydrate", feature = "ssr")))]
+fn format_translations_script(json: &str) -> String {
+    let mut result = String::with_capacity(JS_PREFIX.len() + json.len() + 1);
+    result.push_str(JS_PREFIX);
+    for ch in json.chars() {
+        match ch {
+            '<' => result.push_str(r"\u003c"),
+            '>' => result.push_str(r"\u003e"),
+            '\u{2028}' => result.push_str(r"\u2028"),
+            '\u{2029}' => result.push_str(r"\u2029"),
+            _ => result.push(ch),
+        }
+    }
+    result.push(';');
+    result
+}
+
 #[cfg(all(feature = "dynamic_load", feature = "ssr"))]
 mod register {
     use super::*;
@@ -137,7 +164,7 @@ mod register {
     use leptos::prelude::{provide_context, use_context};
     use std::{
         collections::HashMap,
-        sync::{Arc, Mutex},
+        sync::{Arc, Mutex, PoisonError},
     };
 
     type RegisterCtxMap<L, Id> = HashMap<(L, Id), &'static [&'static str]>;
@@ -154,7 +181,7 @@ mod register {
 
         pub fn register<T: TranslationUnit<Locale = L>>() {
             if let Some(this) = use_context::<Self>() {
-                let mut inner_guard = this.0.lock().unwrap();
+                let mut inner_guard = this.0.lock().unwrap_or_else(PoisonError::into_inner);
                 inner_guard.insert((T::LOCALE, T::ID), T::STRINGS.as_slice());
             }
         }
@@ -166,9 +193,9 @@ mod register {
                 id: Option<&'a str>,
                 values: &'a [&'a str],
             }
-            let inner_guard = self.0.lock().unwrap();
+            let inner_guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
 
-            let entries: Vec<TranslationOut<'_>> = inner_guard
+            let mut entries: Vec<TranslationOut<'_>> = inner_guard
                 .iter()
                 .map(|((locale, id), values)| TranslationOut {
                     locale: locale.as_str(),
@@ -176,14 +203,10 @@ mod register {
                     values,
                 })
                 .collect();
+            entries.sort_unstable_by_key(|entry| (entry.locale, entry.id));
 
             let json = serde_json::to_string(&entries).unwrap();
-
-            let mut result = String::with_capacity(JS_PREFIX.len() + json.len() + 1);
-            result.push_str(JS_PREFIX);
-            result.push_str(&json);
-            result.push(';');
-            result
+            format_translations_script(&json)
         }
     }
 }
@@ -237,10 +260,40 @@ pub fn init_translations<L: Locale>() -> impl leptos::IntoView {
         serde_json::to_string(&entries).unwrap_throw()
     };
 
-    let mut buf = String::with_capacity(JS_PREFIX.len() + json.len() + 1);
-    buf.push_str(JS_PREFIX);
-    buf.push_str(&json);
-    buf.push(';');
+    let buf = format_translations_script(&json);
 
     view! { <script inner_html=buf /> }
+}
+
+#[cfg(all(
+    test,
+    feature = "dynamic_load",
+    any(feature = "hydrate", feature = "ssr")
+))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_translations_script_escapes_script_breakout_and_keeps_valid_json() {
+        let payload = [
+            "closing </script><img src=x onerror=alert(1)>",
+            "comment <!-- <script>",
+            "line\u{2028}para\u{2029}sep",
+        ];
+        let json = serde_json::to_string(&payload).unwrap();
+        let script = format_translations_script(&json);
+
+        assert!(script.starts_with(JS_PREFIX));
+        assert!(script.ends_with(';'));
+        assert!(!script.contains("</script>"));
+        assert!(!script.contains("<!--"));
+        assert!(!script.contains('<'));
+        assert!(!script.contains('>'));
+        assert!(!script.contains('\u{2028}'));
+        assert!(!script.contains('\u{2029}'));
+
+        let embedded_json = &script[JS_PREFIX.len()..script.len() - 1];
+        let round_trip: Vec<String> = serde_json::from_str(embedded_json).unwrap();
+        assert_eq!(round_trip, payload);
+    }
 }
