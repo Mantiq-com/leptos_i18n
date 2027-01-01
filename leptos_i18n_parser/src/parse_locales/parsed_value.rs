@@ -212,11 +212,15 @@ impl ParsedValue {
                 });
         }
 
-        let args = args.split(';').map(|s| {
-            s.split_once(':')
-                .map(|(a, b)| (a.trim(), Some(b.trim())))
-                .unwrap_or((s.trim(), None))
-        });
+        let args = args
+            .split(';')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                s.split_once(':')
+                    .map(|(a, b)| (a.trim(), Some(b.trim())))
+                    .unwrap_or((s, None))
+            });
 
         (name.trim(), args.collect())
     }

@@ -186,17 +186,32 @@ impl Config {
         }
     }
 
+    #[track_caller]
+    fn add_namespace_inner(&mut self, ns: Key) {
+        if self.namespaces.contains(&ns) {
+            let location = Location::caller();
+            println!(
+                "cargo::warning=namespace \"{ns}\" already present, re-added at {location}, it is skipped"
+            );
+        } else {
+            self.namespaces.push(ns);
+        }
+    }
+
+    #[track_caller]
     pub fn add_namespace(mut self, namespace: &str) -> Result<Self> {
-        self.namespaces.push(Key::try_new(namespace)?);
+        let ns = Key::try_new(namespace)?;
+        self.add_namespace_inner(ns);
         Ok(self)
     }
 
+    #[track_caller]
     pub fn add_namespaces<T: AsRef<str>>(
         mut self,
-        locales: impl IntoIterator<Item = T>,
+        namespaces: impl IntoIterator<Item = T>,
     ) -> Result<Self> {
-        for locale in locales {
-            self = self.add_namespace(locale.as_ref())?;
+        for namespace in namespaces {
+            self = self.add_namespace(namespace.as_ref())?;
         }
         Ok(self)
     }

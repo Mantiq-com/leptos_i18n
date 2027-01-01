@@ -226,8 +226,14 @@ impl Display for Error {
                 }
                 Ok(())
             }
-            Error::LocaleFileDeser { path, err } => {
+            Error::LocaleFileDeser {
+                path: Some(path),
+                err,
+            } => {
                 write!(f, "Parsing of file {path:?} failed: {err}")
+            }
+            Error::LocaleFileDeser { path: None, err } => {
+                write!(f, "Parsing of locale file failed: {err}")
             }
             Error::RangeParse { range, range_type } => {
                 write!(f, "error parsing {range:?} as {range_type}")

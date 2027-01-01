@@ -43,14 +43,7 @@ impl ConfigFile {
         let mut cfg: ConfigFile =
             toml::de::from_str(&cfg_file_whitespaced).map_err(Error::ConfigFileDeser)?;
 
-        if let Some(i) = cfg.locales.iter().position(|l| l == &cfg.default) {
-            // put default as first locale
-            cfg.locales.swap(0, i);
-        } else {
-            let len = cfg.locales.len();
-            cfg.locales.push(cfg.default.clone());
-            cfg.locales.swap(0, len);
-        }
+        cfg.put_default_first();
 
         if let Some(duplicates) = Self::contain_duplicates(&cfg.locales) {
             Err(Error::DuplicateLocalesInConfig(duplicates).into())
@@ -63,6 +56,15 @@ impl ConfigFile {
         } else {
             Ok(cfg)
         }
+    }
+
+    fn put_default_first(&mut self) {
+        let index = self.locales.iter().position(|l| l == &self.default);
+        let index = index.unwrap_or_else(|| {
+            self.locales.push(self.default.clone());
+            self.locales.len() - 1
+        });
+        self.locales.swap(0, index);
     }
 
     fn contain_duplicates(locales: &[Key]) -> Option<BTreeSet<Key>> {
@@ -87,18 +89,13 @@ impl ConfigFile {
 #[allow(clippy::from_over_into)]
 impl Into<Config> for ConfigFile {
     fn into(mut self) -> Config {
+        self.put_default_first();
         let locales_path = match self.locales_dir {
             Cow::Borrowed(s) => Cow::Borrowed(s.as_ref()),
             Cow::Owned(s) => Cow::Owned(s.into()),
         };
         let namespaces = self.name_spaces.unwrap_or_default();
         let translations_uri = self.translations_uri.map(Cow::Owned);
-        let def_idx = self
-            .locales
-            .iter()
-            .position(|k| k == &self.default)
-            .expect("locales should contain the default locale");
-        self.locales.swap(def_idx, 0);
         Config {
             default_locale: self.default,
             locales: self.locales,
@@ -230,7 +227,9 @@ impl<'de> serde::de::Visitor<'de> for CfgFileVisitor {
                     deser_field(&mut translations_uri, &mut map, Field::TRANSLATIONS_URI)?
                 }
                 Field::Extensions => deser_field(&mut extensions, &mut map, Field::EXTENSIONS)?,
-                Field::Unknown => continue,
+                Field::Unknown => {
+                    let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                }
             }
         }
         let Some(default) = default else {
@@ -247,18 +246,18 @@ impl<'de> serde::de::Visitor<'de> for CfgFileVisitor {
 
         let extensions = extensions.unwrap_or_default();
 
+        if extensions.contains_key(&default) {
+            return Err(serde::de::Error::custom("default locale can't inherit"));
+        }
+
         for (k, v) in &extensions {
             if !locales.contains(k) {
                 return Err(serde::de::Error::custom(format!("unknown locale {k:?}")));
             }
 
-            if !locales.contains(v) {
+            if !locales.contains(v) && v != &default {
                 return Err(serde::de::Error::custom(format!("unknown locale {v:?}")));
             }
-        }
-
-        if extensions.contains_key(&default) {
-            return Err(serde::de::Error::custom("default locale can't inherit"));
         }
 
         Ok(ConfigFile {

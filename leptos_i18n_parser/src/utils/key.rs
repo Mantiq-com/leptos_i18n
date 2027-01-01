@@ -25,8 +25,9 @@ pub struct Key {
 impl Key {
     pub fn new(name: &str) -> Option<Self> {
         let name = name.trim();
-        let ident_repr = name.replace('-', "_");
-        let ident = syn::parse_str::<syn::Ident>(&ident_repr).ok()?;
+        let ident_str = name.replace('-', "_");
+        let ident = syn::parse_str::<syn::Ident>(&ident_str).ok()?;
+        let ident_repr = ident_str.strip_prefix("r#").unwrap_or(&ident_str);
         Some(Key {
             name: Rc::from(name),
             ident: Rc::new(ident),
@@ -39,11 +40,12 @@ impl Key {
     }
 
     pub fn from_ident(ident: syn::Ident) -> Self {
-        let s: Rc<str> = Rc::from(ident.to_string());
+        let name: Rc<str> = Rc::from(ident.to_string());
+        let ident_repr: Rc<str> = Rc::from(name.strip_prefix("r#").unwrap_or(&name));
         Key {
             ident: Rc::new(ident),
-            name: s.clone(),
-            ident_repr: s,
+            name,
+            ident_repr,
         }
     }
 

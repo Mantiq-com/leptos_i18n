@@ -151,6 +151,7 @@ pub trait Formatter: 'static {
                     arg: arg.map(str::to_string),
                     err: err.to_string(),
                 });
+                errored = true;
             }
         }
         if errored {

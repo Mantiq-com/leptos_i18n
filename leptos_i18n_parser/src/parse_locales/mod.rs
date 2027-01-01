@@ -830,4 +830,134 @@ mod tests {
             "unexpected error message: {dup_err}"
         );
     }
+
+    #[test]
+    fn config_file_unknown_fields_implicit_default_inherit_dedup_ns_and_raw_keys() {
+        use super::cfg_file::ConfigFile;
+        use super::files::LocaleFiles;
+        use std::borrow::Cow;
+
+        // Unknown fields are ignored via IgnoredAny, and `inherits` can target implicit `default`.
+        let cfg_file: ConfigFile = toml::de::from_str(
+            r#"
+            default = "en"
+            locales = ["fr"]
+            extra_ignored = { nested = [1, 2, 3] }
+            inherits = { fr = "en" }
+            "#,
+        )
+        .expect("ConfigFile should ignore unknown fields and accept implicit default in inherits");
+        assert_eq!(cfg_file.extensions.len(), 1);
+        let cfg: Config = cfg_file.into();
+        assert_eq!(cfg.locales.first(), Some(&cfg.default_locale));
+        assert!(cfg.locales.contains(&Key::new("fr").unwrap()));
+
+        // Duplicate namespaces are deduplicated on Config builder.
+        let cfg = Config::new("en")
+            .unwrap()
+            .add_namespace("common")
+            .unwrap()
+            .add_namespace("common")
+            .unwrap();
+        assert_eq!(cfg.namespaces.len(), 1);
+
+        // Raw identifier `r#foo` collides with `foo` as they resolve to the same Rust ident.
+        assert_eq!(Key::new("foo").unwrap(), Key::new("r#foo").unwrap());
+
+        // `Error::LocaleFileDeser` formats without `Some(...)` or `None`.
+        let err_none = parse_locales_with_files(
+            &TranslationFiles::Locales {
+                locales: LocaleFiles {
+                    files: HashMap::from([("en", (None, Cow::Borrowed("{ invalid")))]),
+                },
+            },
+            Config::new("en").unwrap(),
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(
+            err_none.starts_with("Parsing of locale file failed:"),
+            "unexpected message: {err_none}"
+        );
+
+        let err_some = parse_locales_with_files(
+            &TranslationFiles::Locales {
+                locales: LocaleFiles {
+                    files: HashMap::from([(
+                        "en",
+                        (
+                            Some(PathBuf::from("locales/en.json")),
+                            Cow::Borrowed("{ invalid"),
+                        ),
+                    )]),
+                },
+            },
+            Config::new("en").unwrap(),
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(
+            err_some.starts_with("Parsing of file \"locales/en.json\" failed:"),
+            "unexpected message: {err_some}"
+        );
+    }
+
+    #[cfg(feature = "format_currency")]
+    #[test]
+    fn formatter_empty_trailing_args_and_invalid_arg_stops_build() {
+        use super::files::LocaleFiles;
+        use std::borrow::Cow;
+
+        // Empty `()` and trailing `;` in formatter arguments are accepted.
+        let parsed = parse_locales_with_files(
+            &TranslationFiles::Locales {
+                locales: LocaleFiles {
+                    files: HashMap::from([(
+                        "en",
+                        (
+                            None,
+                            Cow::Borrowed(
+                                r#"{
+                                    "a": "{{ n, number() }}",
+                                    "b": "{{ n, number(grouping_strategy: auto;) }}"
+                                }"#,
+                            ),
+                        ),
+                    )]),
+                },
+            },
+            Config::new("en").unwrap(),
+        )
+        .unwrap();
+        assert!(
+            parsed.diag.errors().is_empty(),
+            "{:?}",
+            parsed.diag.errors()
+        );
+
+        // Invalid `currency_code` argument emits InvalidFormatterArg and does not also emit
+        // a secondary InvalidFormatter error from calling `build` on a broken builder.
+        let parsed_err = parse_locales_with_files(
+            &TranslationFiles::Locales {
+                locales: LocaleFiles {
+                    files: HashMap::from([(
+                        "en",
+                        (
+                            None,
+                            Cow::Borrowed(
+                                r#"{ "p": "{{ n, currency(currency_code: TOOLONG) }}" }"#,
+                            ),
+                        ),
+                    )]),
+                },
+            },
+            Config::new("en").unwrap(),
+        )
+        .unwrap();
+        let errors = parsed_err.diag.errors();
+        assert_eq!(errors.len(), 1, "expected exactly 1 error, got {errors:?}");
+        assert!(matches!(errors[0], Error::InvalidFormatterArg { .. }));
+    }
 }
