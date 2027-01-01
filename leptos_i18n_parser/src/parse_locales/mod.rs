@@ -582,4 +582,170 @@ mod tests {
             parsed.diag.errors()
         );
     }
+
+    #[test]
+    fn chained_foreign_keys_renamed_range_count_and_var_attributes_populate() {
+        use super::files::LocaleFiles;
+        use super::locale::LocaleValue;
+        use super::parsed_value::{AttributeValue, Literal};
+        use std::borrow::Cow;
+
+        let cfg = Config::new("en").unwrap();
+        let files = TranslationFiles::Locales {
+            locales: LocaleFiles {
+                files: HashMap::from([(
+                    "en",
+                    (
+                        None,
+                        Cow::Borrowed(
+                            r#"{
+                                "greet": "Hello {{ name }}",
+                                "greet_alias": "$t(greet)",
+                                "greet_world": "$t(greet_alias, {\"name\": \"World\"})",
+                                "ranged": [
+                                    ["none", 0],
+                                    ["many {{ count }}"]
+                                ],
+                                "ranged_renamed": "$t(ranged, {\"count\": \"{{ n }}\"})",
+                                "ranged_zero": "$t(ranged_renamed, {\"n\": 0})",
+                                "link": "<a href={{ url }}>open</a>",
+                                "link_var": "$t(link, {\"url\": \"{{ target }}\"})",
+                                "base_url": "https://example.test",
+                                "link_fk": "$t(link, {\"url\": \"$t(base_url)\"})"
+                            }"#,
+                        ),
+                    ),
+                )]),
+            },
+        };
+
+        let parsed = parse_locales_with_files(&files, cfg).unwrap();
+        assert!(
+            parsed.diag.errors().is_empty(),
+            "{:?}",
+            parsed.diag.errors()
+        );
+
+        let BuildersKeys::Locales { locales, keys } = parsed.builder_keys else {
+            panic!("expected Locales");
+        };
+        let en = &locales[0];
+
+        assert_eq!(
+            en.keys.get(&Key::new("greet_world").unwrap()),
+            Some(&ParsedValue::Literal(Literal::String(
+                "Hello World".to_string(),
+                en.strings
+                    .iter()
+                    .position(|s| s.as_ref() == "Hello World")
+                    .expect("Hello World indexed")
+            )))
+        );
+        assert_eq!(
+            en.keys.get(&Key::new("ranged_zero").unwrap()),
+            Some(&ParsedValue::Literal(Literal::String(
+                "none".to_string(),
+                en.strings
+                    .iter()
+                    .position(|s| s.as_ref() == "none")
+                    .expect("none indexed")
+            )))
+        );
+        let var_target = Key::new("var_target").unwrap();
+        assert!(matches!(
+            keys.0.get(&Key::new("link_var").unwrap()),
+            Some(LocaleValue::Value {
+                value: super::locale::InterpolOrLit::Interpol(k),
+                ..
+            }) if k.iter_vars().any(|(v, _)| v == var_target)
+        ));
+        let Some(ParsedValue::Component { attributes, .. }) =
+            en.keys.get(&Key::new("link_fk").unwrap())
+        else {
+            panic!("expected Component for link_fk");
+        };
+        assert!(matches!(
+            attributes.0.as_slice(),
+            [attr]
+                if attr.key == "href"
+                    && matches!(
+                        &attr.value,
+                        Some(AttributeValue::Literal(Literal::String(s, _)))
+                            if s == "https://example.test"
+                    )
+        ));
+    }
+
+    #[cfg(feature = "format_nums")]
+    #[test]
+    fn foreign_key_rejects_formatted_attribute_arguments() {
+        use super::files::LocaleFiles;
+        use std::borrow::Cow;
+
+        let cfg = Config::new("en").unwrap();
+        let files = TranslationFiles::Locales {
+            locales: LocaleFiles {
+                files: HashMap::from([(
+                    "en",
+                    (
+                        None,
+                        Cow::Borrowed(
+                            r#"{
+                                "link": "<a href={{ url }}>open</a>",
+                                "formatted": "$t(link, {\"url\": \"{{ target, number }}\"})"
+                            }"#,
+                        ),
+                    ),
+                )]),
+            },
+        };
+
+        assert!(matches!(
+            parse_locales_with_files(&files, cfg).map_err(|e| e.into_inner()),
+            Err(Error::InvalidForeignKeyArgForAttribute { .. })
+        ));
+    }
+
+    #[cfg(feature = "plurals")]
+    #[test]
+    fn chained_foreign_key_populates_renamed_plural_count() {
+        use super::files::LocaleFiles;
+        use super::parsed_value::Literal;
+        use std::borrow::Cow;
+
+        let cfg = Config::new("en").unwrap();
+        let files = TranslationFiles::Locales {
+            locales: LocaleFiles {
+                files: HashMap::from([(
+                    "en",
+                    (
+                        None,
+                        Cow::Borrowed(
+                            r#"{
+                                "items_one": "1 item",
+                                "items_other": "{{ count }} items",
+                                "items_n": "$t(items, {\"count\": \"{{ n }}\"})",
+                                "single_item": "$t(items_n, {\"n\": 1})"
+                            }"#,
+                        ),
+                    ),
+                )]),
+            },
+        };
+
+        let parsed = parse_locales_with_files(&files, cfg).unwrap();
+        assert!(
+            parsed.diag.errors().is_empty(),
+            "{:?}",
+            parsed.diag.errors()
+        );
+        let BuildersKeys::Locales { locales, .. } = parsed.builder_keys else {
+            panic!("expected Locales");
+        };
+        let en = &locales[0];
+        assert!(matches!(
+            en.keys.get(&Key::new("single_item").unwrap()),
+            Some(ParsedValue::Literal(Literal::String(s, _))) if s == "1 item"
+        ));
+    }
 }

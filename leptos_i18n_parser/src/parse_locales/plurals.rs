@@ -246,7 +246,7 @@ impl Plurals {
         foreign_key: &KeyPath,
         loc: &Loc,
     ) -> Result<ParsedValue> {
-        if let Some(count_arg) = args.get("var_count") {
+        if let Some(count_arg) = args.get(&*self.count_key.ident_repr) {
             return self.populate_with_count_arg(count_arg, args, foreign_key, loc);
         }
 

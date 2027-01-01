@@ -910,10 +910,16 @@ impl ParsedValue {
         loc: &Loc,
     ) -> Result<Self> {
         match self {
-            ParsedValue::Default
-            | ParsedValue::ForeignKey(_)
-            | ParsedValue::Literal(_)
-            | ParsedValue::Dummy(_) => Ok(self.clone()),
+            ParsedValue::Default | ParsedValue::Literal(_) | ParsedValue::Dummy(_) => {
+                Ok(self.clone())
+            }
+            ParsedValue::ForeignKey(fk) => {
+                let fk = fk.borrow();
+                match &*fk {
+                    ForeignKey::Set(inner) => inner.populate(args, foreign_key, loc),
+                    ForeignKey::NotSet(_, _) => Ok(self.clone()),
+                }
+            }
             ParsedValue::Variable { key, bounds } => match args.get(&*key.ident_repr) {
                 Some(value) => Ok(value.clone()),
                 None => Ok(ParsedValue::Variable {
@@ -1509,6 +1515,58 @@ impl Attribute {
 }
 
 impl AttributeValue {
+    fn from_parsed_value(
+        arg: &ParsedValue,
+        key: &Key,
+        foreign_key: &KeyPath,
+        loc: &Loc,
+    ) -> Result<Self> {
+        fn extract(arg: &ParsedValue) -> Option<AttributeValue> {
+            match arg {
+                ParsedValue::Variable {
+                    key,
+                    bounds: VarBounds::None,
+                } => Some(AttributeValue::Variable(key.clone())),
+                ParsedValue::Literal(lit) => Some(AttributeValue::Literal(lit.clone())),
+                ParsedValue::ForeignKey(fk) => match &*fk.borrow() {
+                    ForeignKey::Set(inner) => extract(inner),
+                    ForeignKey::NotSet(_, _) => None,
+                },
+                ParsedValue::Bloc(values) => {
+                    let mut single: Option<AttributeValue> = None;
+                    for value in values {
+                        if matches!(value, ParsedValue::Literal(Literal::String(s, _)) if s.is_empty())
+                        {
+                            continue;
+                        }
+                        let extracted = extract(value)?;
+                        match (&mut single, extracted) {
+                            (None, val) => single = Some(val),
+                            (
+                                Some(AttributeValue::Literal(Literal::String(acc, _))),
+                                AttributeValue::Literal(Literal::String(next, _)),
+                            ) => acc.push_str(&next),
+                            _ => return None,
+                        }
+                    }
+                    Some(single.unwrap_or_else(|| {
+                        AttributeValue::Literal(Literal::String(String::new(), usize::MAX))
+                    }))
+                }
+                _ => None,
+            }
+        }
+
+        extract(arg).ok_or_else(|| {
+            Error::InvalidForeignKeyArgForAttribute {
+                loc: loc.into(),
+                arg_name: key.clone(),
+                foreign_key: foreign_key.clone(),
+            }
+            .into()
+        })
+    }
+
     pub fn populate(
         &self,
         args: &BTreeMap<String, ParsedValue>,
@@ -1521,16 +1579,7 @@ impl AttributeValue {
                 let Some(arg) = args.get(&*key.ident_repr) else {
                     return Ok(AttributeValue::Variable(key.clone()));
                 };
-                match arg {
-                    ParsedValue::Variable { key, .. } => Ok(AttributeValue::Variable(key.clone())),
-                    ParsedValue::Literal(lit) => Ok(AttributeValue::Literal(lit.clone())),
-                    _ => Err(Error::InvalidForeignKeyArgForAttribute {
-                        loc: loc.into(),
-                        arg_name: key.clone(),
-                        foreign_key: foreign_key.clone(),
-                    }
-                    .into()),
-                }
+                Self::from_parsed_value(arg, key, foreign_key, loc)
             }
         }
     }

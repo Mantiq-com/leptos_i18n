@@ -694,7 +694,7 @@ impl Ranges {
         foreign_key: &KeyPath,
         loc: &Loc,
     ) -> Result<ParsedValue> {
-        if let Some(count_arg) = args.get("var_count") {
+        if let Some(count_arg) = args.get(&*self.count_key.ident_repr) {
             self.populate_with_count_arg(count_arg, args, foreign_key, loc)
         } else {
             self.populate_with_new_key(self.count_key.clone(), args, foreign_key, loc)
