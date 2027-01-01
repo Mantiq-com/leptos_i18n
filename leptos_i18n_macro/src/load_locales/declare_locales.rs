@@ -5,7 +5,7 @@ use leptos_i18n_parser::{
     parse_locales::{
         self, ForeignKeysPaths, ParsedLocales,
         cfg_file::ConfigFile,
-        error::Diagnostics,
+        error::{Diagnostics, Error},
         locale::{Locale, LocalesOrNamespaces},
         make_builder_keys,
         options::{Config, ParseOptions},
@@ -180,9 +180,10 @@ pub struct ParseRangeSeed<'a> {
 }
 
 fn parse_range_count<T: RangeNumber>(input: &ParseBuffer) -> syn::Result<Range<T>> {
+    let neg = input.parse::<Option<Token![-]>>()?.is_some();
     let lit = input.parse::<Lit>()?;
     let range = match lit {
-        Lit::Str(slit) => {
+        Lit::Str(slit) if !neg => {
             let s = slit.value();
             match Range::new(&s) {
                 Ok(p) => p,
@@ -190,17 +191,29 @@ fn parse_range_count<T: RangeNumber>(input: &ParseBuffer) -> syn::Result<Range<T
             }
         }
         Lit::Int(intlit) => {
-            let n = intlit
-                .base10_digits()
-                .parse()
-                .map_err(|_| syn::Error::new(intlit.span(), "invalid int"))?;
+            let digits = if neg {
+                format!("-{}", intlit.base10_digits())
+            } else {
+                intlit.base10_digits().to_owned()
+            };
+            let n = digits
+                .parse::<T>()
+                .ok()
+                .filter(|n| n.is_valid())
+                .ok_or_else(|| syn::Error::new(intlit.span(), "invalid int"))?;
             Range::Exact(n)
         }
         Lit::Float(floatlit) => {
-            let n = floatlit
-                .base10_digits()
-                .parse()
-                .map_err(|_| syn::Error::new(floatlit.span(), "invalid float"))?;
+            let digits = if neg {
+                format!("-{}", floatlit.base10_digits())
+            } else {
+                floatlit.base10_digits().to_owned()
+            };
+            let n = digits
+                .parse::<T>()
+                .ok()
+                .filter(|n| n.is_valid())
+                .ok_or_else(|| syn::Error::new(floatlit.span(), "invalid float"))?;
             Range::Exact(n)
         }
         _ => return emit_err(lit, "invalid litteral."),
@@ -237,9 +250,9 @@ fn parse_range_pair<T: RangeNumber>(
 
     match (counts.next(), counts.next()) {
         (None, _) => Ok((Range::Fallback, parsed_value)),
-        (Some(count), None) => Ok((count, parsed_value)),
+        (Some(count), None) => Ok((count.flatten(), parsed_value)),
         (Some(a), Some(b)) => Ok((
-            Range::Multiple([a, b].into_iter().chain(counts).collect()),
+            Range::Multiple([a, b].into_iter().chain(counts).collect()).flatten(),
             parsed_value,
         )),
     }
@@ -282,15 +295,19 @@ fn parse_ranges(
     input: syn::parse::ParseStream,
     mut seed: ParseRangeSeed,
     foreign_keys_paths: &ForeignKeysPaths,
+    diag: &Diagnostics,
 ) -> syn::Result<Option<ParsedValue>> {
     fn inner(input: syn::parse::ParseStream) -> syn::Result<ParseBuffer> {
         let content;
         syn::bracketed!(content in input);
         Ok(content)
     }
+    let span = input.span();
     let Ok(content) = inner(input) else {
         return Ok(None);
     };
+
+    diag.set_has_ranges();
 
     let mut ranges = match parse_range_type(&content, &mut seed, foreign_keys_paths)? {
         TypeOrRange::Type(range_type) => Ranges::from_type(range_type),
@@ -300,7 +317,27 @@ fn parse_ranges(
         },
     };
 
+    if !content.is_empty() {
+        content.parse::<Comma>()?;
+    }
+
     ranges.deserialize_inner(RangeParseBuffer(content), seed)?;
+
+    if ranges.is_empty() {
+        return Err(syn::Error::new(span, Error::EmptyRange));
+    }
+
+    let (invalid_fallback, fallback_count, should_have_fallback) = ranges.check_deserialization();
+    if invalid_fallback {
+        return Err(syn::Error::new(span, Error::InvalidFallback));
+    } else if fallback_count > 1 {
+        return Err(syn::Error::new(span, Error::MultipleFallbacks));
+    } else if fallback_count == 0 && should_have_fallback {
+        return Err(syn::Error::new(
+            span,
+            Error::MissingFallback(ranges.get_type()),
+        ));
+    }
 
     Ok(Some(ParsedValue::Ranges(ranges)))
 }
@@ -343,7 +380,7 @@ fn parse_values(
         foreign_keys_paths,
     };
 
-    if let Some(parsed_value) = parse_ranges(input, seed, foreign_keys_paths)? {
+    if let Some(parsed_value) = parse_ranges(input, seed, foreign_keys_paths, diag)? {
         return Ok((key, parsed_value));
     }
 
@@ -588,6 +625,57 @@ mod test {
             },
             fr: {
                 key: "fr",
+            },
+        });
+    }
+
+    #[test]
+    fn multi_arm_and_typed_ranges_expand_without_error() {
+        let expanded = declare_locales_inner(quote! {
+            path: crate,
+            default: "en",
+            locales: ["en"],
+            en: {
+                int_range: [["neg", -1], ["zero", 0], ["many"]],
+                float_range: ["f64", ["zero", 0.0], ["other"]],
+            },
+        })
+        .to_string();
+        assert!(
+            !expanded.contains("compile_error"),
+            "unexpected compile_error: {expanded}"
+        );
+    }
+
+    #[test]
+    fn invalid_ranges_are_rejected_in_declare_locales() {
+        // Empty typed range
+        expand_err(quote! {
+            path: crate,
+            default: "en",
+            locales: ["en"],
+            en: {
+                key: ["i32"],
+            },
+        });
+
+        // Float range missing fallback
+        expand_err(quote! {
+            path: crate,
+            default: "en",
+            locales: ["en"],
+            en: {
+                key: ["f64", ["zero", 0.0]],
+            },
+        });
+
+        // Non-trailing fallback via multi-count arm
+        expand_err(quote! {
+            path: crate,
+            default: "en",
+            locales: ["en"],
+            en: {
+                key: [["a", 1, "_"], ["b", 2]],
             },
         });
     }
