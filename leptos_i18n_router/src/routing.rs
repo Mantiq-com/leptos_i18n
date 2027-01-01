@@ -156,12 +156,48 @@ fn get_path_locale_segment<'a>(path: &'a str, base_path: &str) -> Option<&'a str
     Some(to_match)
 }
 
-fn get_locale_from_path<L: Locale>(path: &str, base_path: &str) -> Option<L> {
-    let to_match = get_path_locale_segment(path, base_path)?;
-    L::get_all()
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PathLocale<L> {
+    OutsideBasePath,
+    Unprefixed,
+    Prefixed(L),
+}
+
+fn classify_path_locale<L: Locale>(path: &str, base_path: &str) -> PathLocale<L> {
+    let Some(to_match) = get_path_locale_segment(path, base_path) else {
+        return PathLocale::OutsideBasePath;
+    };
+    match L::get_all()
         .iter()
         .copied()
         .find(|l| l.as_str() == to_match)
+    {
+        Some(locale) => PathLocale::Prefixed(locale),
+        None => PathLocale::Unprefixed,
+    }
+}
+
+fn append_search_and_hash(location: &Location, url: &mut String) {
+    location.search.with_untracked(|search| {
+        if !search.is_empty() {
+            url.push('?');
+            url.push_str(search);
+        }
+    });
+    location.hash.with_untracked(|hash| {
+        if !hash.is_empty() {
+            // Remove leading '#' if present
+            let hash = hash.trim_start_matches('#');
+            url.push('#');
+            url.push_str(hash);
+        }
+    });
+}
+
+fn current_url(location: &Location) -> String {
+    let mut url = location.pathname.get_untracked();
+    append_search_and_hash(location, &mut url);
+    url
 }
 
 fn construct_path_segments<'b, 'p: 'b>(
@@ -292,20 +328,7 @@ fn get_new_path<L: Locale>(
         )
     });
 
-    location.search.with_untracked(|search| {
-        if !search.is_empty() {
-            new_path.push('?');
-            new_path.push_str(search);
-        }
-    });
-    location.hash.with_untracked(|hash| {
-        if !hash.is_empty() {
-            // Remove leading '#' if present
-            let hash = hash.trim_start_matches('#');
-            new_path.push('#');
-            new_path.push_str(hash);
-        }
-    });
+    append_search_and_hash(location, &mut new_path);
     new_path
 }
 
@@ -360,38 +383,93 @@ impl<L: PartialEq> HistoryChange<L> {
     }
 }
 
+/// Tracks the pending animation-frame navigation so it can be replaced on
+/// reschedule and cancelled when the route unmounts.
+struct PendingNav(Mutex<Option<leptos::leptos_dom::helpers::AnimationFrameRequestHandle>>);
+
+impl PendingNav {
+    fn new() -> Self {
+        Self(Mutex::new(None))
+    }
+
+    fn cancel(&self) {
+        if let Some(handle) = self.0.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            handle.cancel();
+        }
+    }
+
+    fn schedule(&self, navigate: impl FnOnce() + 'static) {
+        self.cancel();
+        match request_animation_frame(navigate) {
+            Ok(handle) => {
+                *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(handle);
+            }
+            Err(err) => {
+                leptos::logging::error!(
+                    "leptos_i18n_router could not schedule the navigation: {err:?}"
+                );
+            }
+        }
+    }
+}
+
+fn path_for_locale_change<L: Locale>(
+    location: &Location,
+    base_path: &str,
+    prev_loc: Option<L>,
+    new_locale: L,
+    segments: &RouteSegments<L>,
+) -> Option<String> {
+    let prev_loc = prev_loc?;
+    let path_locale = match location
+        .pathname
+        .with_untracked(|path| classify_path_locale::<L>(path, base_path))
+    {
+        PathLocale::OutsideBasePath => return None,
+        PathLocale::Unprefixed => None,
+        PathLocale::Prefixed(l) => Some(l),
+    };
+    if new_locale == prev_loc || new_locale == path_locale.unwrap_or_default() {
+        return None;
+    }
+
+    // A previous locale switch may still be waiting for its animation frame.
+    Some(get_new_path(
+        location,
+        base_path,
+        new_locale,
+        path_locale,
+        segments,
+    ))
+}
+
 /// navigate to a new path when the locale changes
 fn update_path_effect<L: Locale>(
     i18n: I18nContext<L>,
     base_path: &'static str,
     history: Rc<HistoryChange<L>>,
     segments: Arc<RouteSegments<L>>,
+    pending_nav: Arc<PendingNav>,
 ) -> impl Fn(Option<L>) -> L + 'static {
     let location = use_location();
     let navigate = use_navigate();
     move |prev_loc: Option<L>| {
-        let path_locale = location
-            .pathname
-            .with_untracked(|path| get_locale_from_path::<L>(path, base_path));
         let new_locale = i18n.get_locale();
         // don't react on history change, the URL is already the one we want.
         if let Some(new_locale) = history.take_locale() {
             return new_locale;
         }
-        let Some(prev_loc) = prev_loc else {
+        let Some(new_path) =
+            path_for_locale_change(&location, base_path, prev_loc, new_locale, &*segments)
+        else {
             return new_locale;
         };
-        if new_locale == prev_loc || new_locale == path_locale.unwrap_or_default() {
-            return new_locale;
-        }
-
-        let new_path = get_new_path(&location, base_path, new_locale, Some(prev_loc), &*segments);
 
         let navigate = navigate.clone();
 
         // TODO FIXME: see https://github.com/leptos-rs/leptos/issues/2979
         // It works for now, but it is not ideal.
-        navigate_on_next_frame(move || {
+        pending_nav.schedule(move || {
             navigate(
                 &new_path,
                 NavigateOptions {
@@ -406,28 +484,29 @@ fn update_path_effect<L: Locale>(
     }
 }
 
-fn navigate_on_next_frame(navigate: impl FnOnce() + 'static) {
-    if let Err(err) = request_animation_frame(navigate) {
-        leptos::logging::error!("leptos_i18n_router could not schedule the navigation: {err:?}");
-    }
-}
-
 fn correct_locale_prefix_effect<L: Locale>(
     i18n: I18nContext<L>,
     base_path: &'static str,
     segments: Arc<RouteSegments<L>>,
     history: Rc<HistoryChange<L>>,
+    pending_nav: Arc<PendingNav>,
 ) -> impl Fn(Option<()>) + 'static {
     let location = use_location();
     let navigate = use_navigate();
     move |_| {
         let path_locale = location
             .pathname
-            .with(|path| get_locale_from_path::<L>(path, base_path));
+            .with(|path| classify_path_locale::<L>(path, base_path));
         let current_locale = i18n.get_locale_untracked();
 
         // consume it even when returning early, this pathname change is the one it was armed for.
         let history_changed = history.take();
+
+        let path_locale = match path_locale {
+            PathLocale::OutsideBasePath => return,
+            PathLocale::Unprefixed => None,
+            PathLocale::Prefixed(l) => Some(l),
+        };
 
         if current_locale == path_locale.unwrap_or_default() {
             return;
@@ -440,14 +519,19 @@ fn correct_locale_prefix_effect<L: Locale>(
         };
 
         let new_path = get_new_path(&location, base_path, new_locale, path_locale, &*segments);
-
-        let navigate = navigate.clone();
+        let unchanged = current_url(&location) == new_path;
 
         i18n.set_locale(new_locale);
 
+        if unchanged {
+            return;
+        }
+
+        let navigate = navigate.clone();
+
         // TODO FIXME: see https://github.com/leptos-rs/leptos/issues/2979
         // It works for now, but it is not ideal.
-        navigate_on_next_frame(move || {
+        pending_nav.schedule(move || {
             navigate(
                 &new_path,
                 NavigateOptions {
@@ -469,9 +553,14 @@ fn check_history_change<L: Locale>(
     let location = use_location();
 
     move |_| {
-        let path_locale = location
+        let path_locale = match location
             .pathname
-            .with_untracked(|path| get_locale_from_path::<L>(path, base_path).unwrap_or_default());
+            .with_untracked(|path| classify_path_locale::<L>(path, base_path))
+        {
+            PathLocale::OutsideBasePath => return,
+            PathLocale::Unprefixed => L::default(),
+            PathLocale::Prefixed(l) => l,
+        };
 
         if history.record(i18n.get_locale_untracked(), path_locale) {
             i18n.set_locale(path_locale);
@@ -555,12 +644,14 @@ where
     // together on what is the locale currently in the URL.
     // It starts unarmed such that on the first render the effects don't change the locale instantly.
     let history = Rc::new(HistoryChange::new());
+    let pending_nav = Arc::new(PendingNav::new());
 
     Effect::new(update_path_effect(
         i18n,
         base_path,
         history.clone(),
         segments.clone(),
+        pending_nav.clone(),
     ));
 
     // listen for history changes
@@ -569,11 +660,19 @@ where
         check_history_change(i18n, base_path, history.clone()),
     );
 
-    on_cleanup(move || handle.remove());
+    let cleanup_nav = pending_nav.clone();
+    on_cleanup(move || {
+        handle.remove();
+        cleanup_nav.cancel();
+    });
 
     // correct the url when using <a> that removes the locale prefix
     Effect::new(correct_locale_prefix_effect(
-        i18n, base_path, segments, history,
+        i18n,
+        base_path,
+        segments,
+        history,
+        pending_nav,
     ));
 
     match redir {
@@ -660,6 +759,14 @@ fn reset_current_route_locale() {
     CURRENT_ROUTE_LOCALE.with_borrow_mut(|locale| *locale = None);
 }
 
+struct ResetLocaleGuard;
+
+impl Drop for ResetLocaleGuard {
+    fn drop(&mut self) {
+        reset_current_route_locale();
+    }
+}
+
 fn get_current_route_locale<L: Locale>() -> L {
     CURRENT_ROUTE_LOCALE
         .with_borrow(|locale| locale.as_ref().and_then(|locale| L::from_str(locale).ok()))
@@ -737,7 +844,8 @@ where
         &'a self,
         path: &'a str,
     ) -> (Option<(leptos_router::RouteMatchId, Self::Match)>, &'a str) {
-        let res = L::get_all()
+        let _guard = ResetLocaleGuard;
+        L::get_all()
             .iter()
             .copied()
             .find_map(|locale| {
@@ -775,16 +883,10 @@ where
                     (Some((route_match_id, route_match)), remaining)
                 })
             })
-            .unwrap_or((None, path));
-        reset_current_route_locale();
-        res
+            .unwrap_or((None, path))
     }
 
     fn generate_routes(&self) -> impl IntoIterator<Item = leptos_router::GeneratedRouteData> + '_ {
-        let reset = std::iter::from_fn(|| {
-            reset_current_route_locale();
-            None
-        });
         let default_locale_routes = std::iter::once_with(|| {
             set_current_route_locale(L::default());
             MatchNestedRoutes::generate_routes(&self.route)
@@ -796,6 +898,12 @@ where
                 })
         })
         .flatten();
+        // The iterator owns the guard for early drops and releases it at exhaustion.
+        let mut guard = Some(ResetLocaleGuard);
+        let reset = std::iter::from_fn(move || {
+            drop(guard.take());
+            None
+        });
         L::get_all()
             .iter()
             .copied()
@@ -831,15 +939,13 @@ where
 
     Arc::new(move |locale| {
         let route = route.lock().unwrap_or_else(PoisonError::into_inner);
+        let _guard = ResetLocaleGuard;
 
         set_current_route_locale(locale);
-        let segments = MatchNestedRoutes::generate_routes(&*route)
+        MatchNestedRoutes::generate_routes(&*route)
             .into_iter()
             .map(|generated_route| generated_route.segments)
-            .collect();
-        reset_current_route_locale();
-
-        segments
+            .collect()
     })
 }
 
@@ -1241,6 +1347,83 @@ mod tests {
                     new_path
                 );
             }
+        });
+    }
+
+    #[test]
+    fn classify_path_locale_distinguishes_outside_base_path_from_unprefixed() {
+        assert_eq!(
+            classify_path_locale::<Lang>("/login", "/app"),
+            PathLocale::OutsideBasePath
+        );
+        assert_eq!(
+            classify_path_locale::<Lang>("/app/about", "/app"),
+            PathLocale::Unprefixed
+        );
+        assert_eq!(
+            classify_path_locale::<Lang>("/app/fr/a/propos", "/app"),
+            PathLocale::Prefixed(Lang::fr)
+        );
+    }
+
+    #[test]
+    fn generate_routes_resets_thread_local_locale_when_dropped_early() {
+        let routes = i18n_routing::<Lang, _, _>("/", mixed_routes(), SsrMode::default(), || ());
+        // Skip past `en` routes so the thread-local holds `fr` when dropped early.
+        let mut iter = routes.generate_routes().into_iter();
+        let _ = iter.nth(4);
+        drop(iter);
+
+        assert_eq!(get_current_route_locale::<Lang>(), Lang::en);
+        assert!(CURRENT_ROUTE_LOCALE.with_borrow(|locale| locale.is_none()));
+    }
+
+    #[test]
+    fn exhausted_route_iterator_clears_the_locale_before_drop() {
+        let routes = i18n_routing::<Lang, _, _>("/", mixed_routes(), SsrMode::default(), || ());
+        let mut iter = routes.generate_routes().into_iter();
+        iter.by_ref().for_each(drop);
+
+        assert!(CURRENT_ROUTE_LOCALE.with_borrow(|locale| locale.is_none()));
+        drop(iter);
+    }
+
+    #[test]
+    fn a_second_switch_before_navigation_uses_the_locale_in_the_url() {
+        Owner::new().with(|| {
+            let segments = route_segments::<Lang, _, _>(
+                NestedRoute::new(StaticSegment(""), || ()).child(mixed_routes().into_inner()),
+            );
+            let location = Location {
+                pathname: Memo::new(|_| "/about".to_owned()),
+                search: Memo::new(|_| String::new()),
+                query: Memo::new(|_| Default::default()),
+                hash: Memo::new(|_| String::new()),
+                state: signal(Default::default()).0,
+            };
+            assert_eq!(
+                path_for_locale_change(&location, "/", Some(Lang::fr), Lang::de, &*segments)
+                    .as_deref(),
+                Some("/de/ueber")
+            );
+        });
+    }
+
+    #[test]
+    fn current_url_matches_already_localized_destination() {
+        Owner::new().with(|| {
+            let segments = route_segments::<Lang, _, _>(
+                NestedRoute::new(StaticSegment(""), || ()).child(mixed_routes().into_inner()),
+            );
+            let location = Location {
+                pathname: Memo::new(|_| "/fr/a/propos".to_owned()),
+                search: Memo::new(|_| "tab=1".to_owned()),
+                query: Memo::new(|_| Default::default()),
+                hash: Memo::new(|_| "#top".to_owned()),
+                state: signal(Default::default()).0,
+            };
+            let new_path = get_new_path(&location, "/", Lang::fr, Some(Lang::fr), &*segments);
+            assert_eq!(current_url(&location), new_path);
         });
     }
 }
