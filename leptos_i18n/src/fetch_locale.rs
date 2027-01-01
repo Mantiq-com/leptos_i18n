@@ -2,7 +2,7 @@ use leptos::prelude::*;
 
 use crate::{
     Locale,
-    accept_language::{UseLocalesOptions, accepted_locales},
+    accept_language::{UseLocalesOptions, accepted_locales, read_accepted_locales},
 };
 
 pub fn fetch_locale<L: Locale>(current_cookie: Option<L>, options: UseLocalesOptions) -> Memo<L> {
@@ -20,7 +20,7 @@ pub fn fetch_locale<L: Locale>(current_cookie: Option<L>, options: UseLocalesOpt
 }
 
 pub fn get_accepted_locale<L: Locale>(options: UseLocalesOptions) -> L {
-    accepted_locales(options).with_untracked(|accepted| L::find_locale(accepted))
+    L::find_locale(&read_accepted_locales(&options))
 }
 
 pub fn resolve_locale<L: Locale>(current_cookie: Option<L>, options: UseLocalesOptions) -> L {

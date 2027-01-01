@@ -46,6 +46,20 @@ impl Default for UseLocalesOptions {
     }
 }
 
+/// Read the visitor's preferred locales once without creating reactive state
+/// or attaching a `languagechange` listener.
+pub(crate) fn read_accepted_locales(options: &UseLocalesOptions) -> Vec<String> {
+    #[cfg(feature = "ssr")]
+    {
+        parse_accept_language(&(options.ssr_lang_header_getter)().unwrap_or_default())
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        let _ = options;
+        navigator_languages()
+    }
+}
+
 /// The visitor's preferred locales, most preferred first.
 ///
 /// On the server the value is fixed for the request. In the browser it follows
@@ -53,17 +67,11 @@ impl Default for UseLocalesOptions {
 pub(crate) fn accepted_locales(options: UseLocalesOptions) -> Signal<Vec<String>> {
     #[cfg(feature = "ssr")]
     {
-        let UseLocalesOptions {
-            ssr_lang_header_getter,
-        } = options;
-        Signal::stored(parse_accept_language(
-            &ssr_lang_header_getter().unwrap_or_default(),
-        ))
+        Signal::stored(read_accepted_locales(&options))
     }
     #[cfg(not(feature = "ssr"))]
     {
-        let _ = options;
-        let (locales, set_locales) = signal(navigator_languages());
+        let (locales, set_locales) = signal(read_accepted_locales(&options));
         let handle = window_event_listener_untyped("languagechange", move |_| {
             set_locales.set(navigator_languages())
         });

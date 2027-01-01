@@ -192,6 +192,12 @@ impl Default for CookieOptions {
     }
 }
 
+/// Read the locale stored in the cookie `name` once without subscribing to
+/// changes or writing a `Set-Cookie` response header.
+pub(crate) fn read_locale_cookie<L: Locale>(name: &str, options: &CookieOptions) -> Option<L> {
+    read_cookie(name, options).and_then(|value| L::from_str(&value).ok())
+}
+
 /// The locale stored in the cookie `name`, and a writer that keeps the cookie
 /// in sync with the locale written to it.
 ///
@@ -204,7 +210,7 @@ pub(crate) fn use_locale_cookie<L: Locale>(
     options: CookieOptions,
 ) -> (Signal<Option<L>>, WriteSignal<Option<L>>) {
     let name = name.to_owned();
-    let initial = read_cookie(&name, &options).and_then(|value| L::from_str(&value).ok());
+    let initial: Option<L> = read_locale_cookie(&name, &options);
 
     let (cookie, set_cookie) = signal(initial);
 

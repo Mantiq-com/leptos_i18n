@@ -1,11 +1,9 @@
 //! Contain utilities for locales
 
-use leptos::prelude::*;
-
 use crate::{
     Locale,
     context::{ENABLE_COOKIE, I18nContextOptions},
-    cookie::use_locale_cookie,
+    cookie::read_locale_cookie,
     fetch_locale,
 };
 
@@ -17,13 +15,12 @@ pub fn resolve_locale_with_options<L: Locale>(options: I18nContextOptions) -> L 
         cookie_options,
         ssr_lang_header_getter,
     } = options;
-    let (lang_cookie, _) = if ENABLE_COOKIE && enable_cookie {
-        use_locale_cookie(&cookie_name, cookie_options)
+    let lang_cookie = if ENABLE_COOKIE && enable_cookie {
+        read_locale_cookie(&cookie_name, &cookie_options)
     } else {
-        let (lang_cookie, set_lang_cookie) = signal(None);
-        (lang_cookie.into(), set_lang_cookie)
+        None
     };
-    fetch_locale::resolve_locale(lang_cookie.get_untracked(), ssr_lang_header_getter)
+    fetch_locale::resolve_locale(lang_cookie, ssr_lang_header_getter)
 }
 
 /// Resolve the locale.
@@ -42,4 +39,74 @@ pub fn resolve_locale_with_options<L: Locale>(options: I18nContextOptions) -> L 
 /// *note*: this function does not take into account URL locale prefix when using `I18nRoute` (e.g. `/en/about`)
 pub fn resolve_locale<L: Locale>() -> L {
     resolve_locale_with_options(Default::default())
+}
+
+#[cfg(all(test, feature = "ssr"))]
+mod tests {
+    leptos_i18n_macro::declare_locales! {
+        path: crate,
+        default: "en",
+        locales: ["en", "fr"],
+        en: {},
+        fr: {},
+    }
+
+    use super::*;
+    use crate::context::{CookieOptions, UseLocalesOptions};
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn resolve_locale_reads_cookie_without_sending_set_cookie_or_requiring_owner() {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let options = I18nContextOptions::default()
+            .cookie_name("locale")
+            .cookie_options(
+                CookieOptions::default()
+                    .ssr_cookies_header_getter(|| Some("locale=fr".to_owned()))
+                    .ssr_set_cookie({
+                        let sent = Arc::clone(&sent);
+                        move |header: &str| sent.lock().unwrap().push(header.to_owned())
+                    }),
+            )
+            .ssr_lang_header_getter(
+                UseLocalesOptions::default().ssr_lang_header_getter(|| Some("en".to_owned())),
+            );
+
+        let expected = if cfg!(feature = "cookie") {
+            i18n::Locale::fr
+        } else {
+            i18n::Locale::en
+        };
+        assert_eq!(
+            resolve_locale_with_options::<i18n::Locale>(options),
+            expected
+        );
+        assert!(sent.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn resolve_locale_falls_back_to_accept_language_when_cookie_disabled_or_absent() {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let options = I18nContextOptions::default()
+            .enable_cookie(false)
+            .cookie_name("locale")
+            .cookie_options(
+                CookieOptions::default()
+                    .ssr_cookies_header_getter(|| Some("locale=en".to_owned()))
+                    .ssr_set_cookie({
+                        let sent = Arc::clone(&sent);
+                        move |header: &str| sent.lock().unwrap().push(header.to_owned())
+                    }),
+            )
+            .ssr_lang_header_getter(
+                UseLocalesOptions::default()
+                    .ssr_lang_header_getter(|| Some("fr, en;q=0.8".to_owned())),
+            );
+
+        assert_eq!(
+            resolve_locale_with_options::<i18n::Locale>(options),
+            i18n::Locale::fr
+        );
+        assert!(sent.lock().unwrap().is_empty());
+    }
 }
